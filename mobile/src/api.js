@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeModules, Platform } from 'react-native';
+import { userFacingError } from './userFacingError';
 
 const defaultProductionApi = 'https://api.lookmefy.in/api';
 const isDevelopmentRuntime = typeof __DEV__ !== 'undefined' && __DEV__;
@@ -117,13 +118,14 @@ function cacheBustedPath(path) {
 
 export class ApiError extends Error {
   constructor(message, details = {}) {
-    super(message);
+    super(userFacingError({ message, ...details }));
     this.name = 'ApiError';
     this.status = details.status || 0;
     this.code = details.code || '';
     this.path = details.path || '';
-    this.detail = details.detail || '';
+    this.detail = details.detail || message || '';
     this.baseUrl = details.baseUrl || '';
+    this.jobFinishedAt = details.jobFinishedAt || '';
   }
 }
 
@@ -193,40 +195,11 @@ function featureNameForPath(path = '') {
 }
 
 function networkHelpSuffix() {
-  if (typeof __DEV__ !== 'undefined' && __DEV__) {
-    return Platform.OS === 'android'
-      ? ' Make sure the backend is running and your API URL uses 10.0.2.2 or your LAN IP from the emulator.'
-      : ' Make sure the backend is running and EXPO_PUBLIC_API_URL points to it.';
-  }
   return ' Please check your connection and try again.';
 }
 
 function friendlyHttpError({ status, path, detail }) {
-  const feature = featureNameForPath(path);
-  const cleanDetail = String(detail || '').trim();
-  const detailText = /^Request failed \(\d+\)$/i.test(cleanDetail) ? '' : cleanDetail;
-
-  if (status === 400) return detailText || `${feature} needs a little more information. Check the details and try again.`;
-  if (status === 401 && /\/auth\/(?:login|password\/reset|otp\/verify)/i.test(path)) {
-    return detailText || `${feature} could not be completed. Try again.`;
-  }
-  if (status === 401) return 'Your session expired. Please log in again.';
-  if (status === 403) return `You do not have access to this ${feature} action.`;
-  if (status === 404) return detailText || `${feature} is not available on the running backend. Restart the backend with the latest code, then try again.`;
-  if (status === 408) return `${feature} took too long to respond. Try again in a moment.`;
-  if (status === 409 && detailText) return detailText;
-  if (status === 413) return 'That upload is too large. Choose a smaller image and try again.';
-  if (status === 415) return 'That file type is not supported. Upload a JPG, PNG, or WebP image.';
-  if (status === 422 && detailText) return detailText;
-  if (status === 429) return detailText || 'Too many requests. Wait a moment, then try again.';
-  if (status >= 500) {
-    if (/FAL_KEY|OPENAI_API_KEY|PRUNA_API_KEY|PRUNA_KEY|PRUNA_TOKEN|FITROOM_API_KEY|BUNNY|REDIS|MONGODB|storage|not configured|configuration/i.test(cleanDetail)) {
-      return `${feature} is not configured on the backend yet. Check the server .env and restart it.`;
-    }
-    if (/profile photo|body photo|try-on profile|not enough tokens|blocked|safety|too small|upload|unsupported|HEIC|HEIF|AVIF/i.test(cleanDetail)) return detailText;
-    return `${feature} is temporarily unavailable. Try again in a moment.`;
-  }
-  return detailText || `${feature} request could not be completed.`;
+  return userFacingError({ status, path, detail });
 }
 
 function networkErrorMessage(path, timeoutMs, aborted = false) {
@@ -236,7 +209,7 @@ function networkErrorMessage(path, timeoutMs, aborted = false) {
 }
 
 function isNetworkErrorMessage(message = '') {
-  return /network request failed|failed to fetch|load failed|networkerror|timed out|unable to connect|connection refused|abort/i.test(String(message || ''));
+  return /network request failed|failed to fetch|fetch failed|load failed|networkerror|network connection (?:was )?lost|internet connection.*offline|connection (?:refused|reset|lost)|timed out|unable to connect|abort/i.test(String(message || ''));
 }
 
 function sleep(ms) {
@@ -245,31 +218,197 @@ function sleep(ms) {
   });
 }
 
-async function pollJob(baseUrl, jobId, headers, timeoutMs, originalPath = '') {
-  const startedAt = Date.now();
-  const limitMs = Math.max(JOB_TIMEOUT_MS, Number(timeoutMs) || 0);
-  const featurePath = originalPath || `/jobs/${jobId}`;
+async function readJson(response) {
+  try {
+    return await response.json();
+  } catch (error) {
+    // A disconnected response body is a transport failure, not an empty result.
+    if (error?.name === 'SyntaxError') return null;
+    throw error;
+  }
+}
 
-  while (Date.now() - startedAt < limitMs) {
-    await sleep(JOB_POLL_INTERVAL_MS);
-    const response = await fetch(`${baseUrl}/jobs/${encodeURIComponent(jobId)}`, { headers });
-    const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      const detail = readableError(data, `Job status failed (${response.status})`);
-      throw new ApiError(friendlyHttpError({ status: response.status, path: `/jobs/${jobId}`, detail }), {
-        status: response.status,
-        path: `/jobs/${jobId}`,
-        detail,
-        baseUrl
-      });
+async function fetchJson(url, options, timeoutMs) {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timer;
+  const request = (async () => {
+    const response = await fetch(url, { ...options, signal: controller?.signal || options.signal });
+    return { response, data: await readJson(response) };
+  })();
+  try {
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return await request;
+    return await Promise.race([request, new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error('Request timed out');
+        error.name = 'AbortError';
+        reject(error);
+        controller?.abort();
+      }, timeoutMs);
+    })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function requestJson(url, options, timeoutMs, retryRead) {
+  const deadline = Date.now() + (Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await fetchJson(url, options, Math.max(1, deadline - Date.now()));
+    } catch (error) {
+      if (!retryRead || attempt >= 2 || error?.name === 'AbortError'
+        || !isNetworkErrorMessage(error?.message) || Date.now() >= deadline) throw error;
+      await sleep(Math.min(500 * (attempt + 1), deadline - Date.now()));
     }
-    const status = data?.job?.status;
-    if (status === 'succeeded') {
-      const result = data.result;
+  }
+}
+
+async function recoverProductResult(path, startedAt, timeoutMs) {
+  const match = /^\/tryons\/([a-f\d]{24})(\/video)?$/i.exec(path);
+  const video = Boolean(match[2]);
+  // Even if the POST itself used its entire timeout, check for a saved result
+  // once before reporting an unconfirmed outcome.
+  const deadline = Math.max(Date.now() + DEFAULT_TIMEOUT_MS,
+    startedAt + Math.max(JOB_TIMEOUT_MS, Number(timeoutMs) || 0));
+  while (Date.now() < deadline) {
+    try {
+      const saved = await api(`/tryons?productIds=${encodeURIComponent(match[1])}`, {
+        noCache: true, timeoutMs: Math.min(DEFAULT_TIMEOUT_MS, deadline - Date.now())
+      });
+      const result = saved?.tryOns?.find((item) => {
+        if (String(item.productId).toLowerCase() !== match[1].toLowerCase()) return false;
+        if (video) return item.videoUrl && Date.parse(item.videoGeneratedAt || '') >= startedAt;
+        // A later video update alone must not count as a new image.
+        return item.imageUrl && Date.parse(item.updatedAt || item.createdAt || '') >= startedAt
+          && !(Date.parse(item.videoGeneratedAt || '') >= startedAt
+            && Date.parse(item.createdAt || '') < startedAt);
+      });
+      if (result) {
+        let user;
+        try {
+          const account = await api('/auth/me', { noCache: true, timeoutMs: 3000 });
+          user = account?.user;
+        } catch (error) {
+          if (error?.status === 401 || error?.status === 403) throw error;
+        }
+        return { tryOn: result, ...(user ? { user } : {}) };
+      }
+    } catch (error) {
+      if (!(error instanceof ApiError) || !['network_unreachable', 'timeout'].includes(error.code)) throw error;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await sleep(Math.min(2000, remaining));
+  }
+  throw new ApiError('The connection dropped before your result could be confirmed. Check Generation History before starting another generation.', {
+    code: 'generation_unconfirmed', path
+  });
+}
+
+function jobStatusPath(baseUrl, queued) {
+  const jobId = String(queued.jobId);
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,511}$/.test(jobId)) {
+    throw new ApiError('The generation service returned an invalid job ID.', {
+      code: 'invalid_job_response', path: '/jobs', baseUrl
+    });
+  }
+  const encodedId = encodeURIComponent(jobId);
+  const knownQueue = (queue) => ['tryon', 'profile'].includes(queue);
+  const apiBase = new URL(`${baseUrl}/`);
+  const apiPath = apiBase.pathname.replace(/\/$/, '');
+  for (const hint of [queued.statusPath, queued.statusUrl]) {
+    if (typeof hint !== 'string' || !hint.trim() || /[\\\u0000-\u0020]/.test(hint)) continue;
+    try {
+      let path;
+      if (/^\/?jobs\//.test(hint)) {
+        path = hint.startsWith('/') ? hint : `/${hint}`;
+      } else {
+        const url = new URL(hint, apiBase);
+        if (url.origin !== apiBase.origin || url.username || url.password || url.search || url.hash
+          || !url.pathname.startsWith(`${apiPath}/jobs/`)) continue;
+        path = url.pathname.slice(apiPath.length);
+      }
+      const match = /^\/jobs\/(?:([a-z]+)\/)?([^/?#]+)$/.exec(path);
+      if (!match || (match[1] && !knownQueue(match[1])) || decodeURIComponent(match[2]) !== jobId) continue;
+      // Reconstruct the route rather than attaching auth to an arbitrary URL.
+      return `/jobs/${match[1] ? `${match[1]}/` : ''}${encodedId}`;
+    } catch {
+      // Invalid or foreign status hints fall back to the known API job route.
+    }
+  }
+  return `/jobs/${knownQueue(queued.queue) ? `${queued.queue}/` : ''}${encodedId}`;
+}
+
+async function pollJob(baseUrl, queued, headers, timeoutMs, originalPath = '', requestTimeoutMs = DEFAULT_TIMEOUT_MS) {
+  const limitMs = Math.max(JOB_TIMEOUT_MS, Number(timeoutMs) || 0);
+  const deadline = Date.now() + limitMs;
+  const pollPath = jobStatusPath(baseUrl, queued);
+  const featurePath = originalPath || pollPath;
+  const pollTimeoutMs = Math.min(DEFAULT_TIMEOUT_MS,
+    Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0 ? requestTimeoutMs : DEFAULT_TIMEOUT_MS);
+  let lastError = null;
+
+  while (Date.now() < deadline) {
+    await sleep(Math.min(JOB_POLL_INTERVAL_MS, deadline - Date.now()));
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let timer;
+    let data;
+    try {
+      // Bound both fetch and body reading. Some native network failures do not
+      // reject promptly when aborted, so the deadline must also reject itself.
+      const result = await Promise.race([
+        (async () => {
+          const response = await fetch(`${baseUrl}${pollPath}`, { headers, signal: controller?.signal });
+          return { response, data: await readJson(response) };
+        })(),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new ApiError('Job status request timed out.', {
+              code: 'job_poll_timeout', path: featurePath, baseUrl
+            }));
+            controller?.abort();
+          }, Math.min(pollTimeoutMs, remainingMs));
+        })
+      ]);
+      data = result.data;
+      if (!result.response.ok) {
+        const status = result.response.status;
+        const detail = readableError(data, `Job status failed (${status})`);
+        throw new ApiError(friendlyHttpError({ status, path: featurePath, detail }), {
+          status, path: pollPath, detail, baseUrl
+        });
+      }
+    } catch (error) {
+      const networkFailure = error?.name === 'AbortError' || isNetworkErrorMessage(error?.message);
+      lastError = error instanceof ApiError ? error : new ApiError(
+        networkFailure ? networkErrorMessage(featurePath, pollTimeoutMs) : 'Could not check the generation status.',
+        { code: networkFailure ? 'network_unreachable' : 'job_poll_failed', path: featurePath, detail: error?.message || '', baseUrl }
+      );
+      const retryable = ['job_poll_timeout', 'network_unreachable'].includes(lastError.code)
+        || [408, 425, 429, 500, 502, 503, 504].includes(lastError.status);
+      if (!retryable) throw lastError;
+      // Retry only this status GET, never the generation POST which owns it.
+      continue;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    const status = String(data?.job?.status || data?.job?.state || '').toLowerCase();
+    if (status === 'succeeded' || status === 'completed') {
+      const result = data.result ?? data?.job?.result;
+      const resultStatus = Number(result?.status || result?.statusCode || 0);
+      // BullMQ can finish successfully while the worker returns an HTTP error.
+      if (resultStatus && (resultStatus < 200 || resultStatus >= 300)) {
+        const detail = readableError(result?.body ?? result, 'Generation failed');
+        throw new ApiError(friendlyHttpError({ status: resultStatus, path: featurePath, detail }), {
+          status: resultStatus, code: result?.body?.code || 'job_failed', path: featurePath, detail, baseUrl,
+          jobFinishedAt: data?.job?.finishedAt
+        });
+      }
       return result && typeof result === 'object' && 'body' in result ? result.body : result;
     }
     if (status === 'failed') {
-      const detail = data?.job?.error || 'Background task failed';
+      const detail = readableError(data?.job?.error || data?.job?.failedReason, 'Background task failed');
       throw new ApiError(friendlyHttpError({ status: 500, path: featurePath, detail }), {
         status: 500,
         code: 'job_failed',
@@ -278,17 +417,23 @@ async function pollJob(baseUrl, jobId, headers, timeoutMs, originalPath = '') {
         baseUrl
       });
     }
+    if (status === 'cancelled' || status === 'canceled') {
+      throw new ApiError(`${featureNameForPath(featurePath)} was cancelled.`, {
+        code: 'job_cancelled', path: featurePath, baseUrl
+      });
+    }
   }
 
   throw new ApiError(`${featureNameForPath(featurePath)} is still processing. Please try again in a moment.`, {
     code: 'job_timeout',
     path: featurePath,
+    detail: lastError?.detail || lastError?.message || '',
     baseUrl
   });
 }
 
 export async function api(path, options = {}) {
-  const { timeoutMs, pollJob: shouldPollJob = true, jobTimeoutMs, noCache = false, ...fetchOptions } = options;
+  const { timeoutMs, pollJob: shouldPollJob = true, jobTimeoutMs, noCache = false, recoverStaleTryOn = true, ...fetchOptions } = options;
   const token = await getToken();
   const isForm = typeof FormData !== 'undefined' && fetchOptions.body instanceof FormData;
   const headers = isForm ? {} : { 'Content-Type': 'application/json' };
@@ -315,19 +460,14 @@ export async function api(path, options = {}) {
     : [activeApiUrl];
   let networkError = null;
   for (const baseUrl of orderedUrls) {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timer = controller && Number.isFinite(requestTimeout) && requestTimeout > 0
-      ? setTimeout(() => controller.abort(), requestTimeout)
-      : null;
+    const requestStartedAt = Date.now();
     try {
       const requestOptions = {
         ...fetchOptions,
-        headers: { ...headers, ...fetchOptions.headers },
-        signal: controller?.signal || fetchOptions.signal
+        headers: { ...headers, ...fetchOptions.headers }
       };
       if (bypassCache) requestOptions.cache = 'no-store';
-      const response = await fetch(`${baseUrl}${requestPath}`, requestOptions);
-      const data = await response.json().catch(() => null);
+      const { response, data } = await requestJson(`${baseUrl}${requestPath}`, requestOptions, requestTimeout, canRetryAcrossHosts);
       if (!response.ok) {
         const detail = readableError(data, '');
         throw new ApiError(friendlyHttpError({ status: response.status, path, detail }), {
@@ -340,22 +480,53 @@ export async function api(path, options = {}) {
       }
       activeApiUrl = baseUrl;
       if (response.status === 202 && data?.jobId && shouldPollJob) {
-        return pollJob(baseUrl, data.jobId, headers, jobTimeoutMs || requestTimeout, path);
+        return await pollJob(baseUrl, data, headers, jobTimeoutMs || requestTimeout, path, requestTimeout);
       }
       return data;
     } catch (error) {
+      // Older BullMQ backends retain a rejected credit check as a completed job
+      // under the product's reusable ID. A top-up then keeps returning that old
+      // 402. Recover only a proven old, unpaid rejection, never a timeout or a
+      // provider failure whose billing/outcome could be ambiguous.
+      const rejectedAt = Date.parse(error?.jobFinishedAt || '');
+      const productMatch = /^\/tryons\/([a-f\d]{24})$/i.exec(path);
+      if (recoverStaleTryOn && method === 'POST' && productMatch
+        && error instanceof ApiError && error.status === 402
+        && /not enough tokens|insufficient tokens/i.test(error.detail)
+        && Number.isFinite(rejectedAt) && rejectedAt < requestStartedAt - 60_000) {
+        let body = null;
+        try { body = fetchOptions.body == null ? {} : JSON.parse(fetchOptions.body); } catch {}
+        if (body && typeof body === 'object' && !Array.isArray(body) && !body.force && !body.refresh) {
+          const account = await api('/auth/me', { noCache: true });
+          if (Number(account?.user?.tokens) > 0) {
+            // Another request may already have finished. Reuse its image before
+            // creating any fresh job, so recovery cannot charge for that result.
+            const saved = await api(`/tryons?productIds=${encodeURIComponent(productMatch[1])}`, { noCache: true });
+            const existing = saved?.tryOns?.find((item) => String(item.productId) === productMatch[1] && item.imageUrl);
+            if (existing) return { tryOn: existing, user: account.user, reused: true };
+            return await api(path, {
+              ...options,
+              body: JSON.stringify({ ...body, force: true }),
+              recoverStaleTryOn: false
+            });
+          }
+        }
+      }
       if (error instanceof ApiError) throw error;
       const aborted = error?.name === 'AbortError';
       const message = aborted ? networkErrorMessage(path, requestTimeout, true) : error?.message || '';
       if (!aborted && !isNetworkErrorMessage(message)) throw error;
+      if (method === 'POST' && /^\/tryons\/[a-f\d]{24}(?:\/video)?$/i.test(path)) {
+        // The server may have accepted this paid request before the connection
+        // broke. Read its saved result; never blindly repeat the generation.
+        return await recoverProductResult(path, requestStartedAt, jobTimeoutMs || requestTimeout);
+      }
       networkError = new ApiError(aborted ? message : networkErrorMessage(path, requestTimeout), {
         code: aborted ? 'timeout' : 'network_unreachable',
         path,
         detail: error?.message || '',
         baseUrl
       });
-    } finally {
-      if (timer) clearTimeout(timer);
     }
   }
   throw networkError || new ApiError(networkErrorMessage(path, requestTimeout), { code: 'network_unreachable', path });

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { userFacingError } from '../mobile/src/userFacingError.js';
 
 const asset = (name) => `/assets/${name}`;
 const MAX_BODY_PHOTO_BYTES = 8 * 1024 * 1024;
@@ -437,10 +438,10 @@ async function pollQueuedJob(jobId, headers, timeoutMs = JOB_TIMEOUT_MS) {
       cache: 'no-store'
     });
     const data = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(readableError(data, `Job status failed (${res.status})`));
+    if (!res.ok) throw new Error(userFacingError({ status: res.status, detail: readableError(data) }));
     const status = data?.job?.status;
     if (status === 'succeeded') return data.result;
-    if (status === 'failed') throw new Error(data?.job?.error || 'Background task failed');
+    if (status === 'failed') throw new Error(userFacingError(data?.job?.error));
   }
 
   throw new Error('Still processing. Please try again in a moment.');
@@ -477,7 +478,7 @@ async function api(path, options = {}) {
   const requestHeaders = { ...headers, ...fetchOptions.headers };
   const res = await fetch(`/api${path}`, { ...fetchOptions, headers: requestHeaders });
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(readableError(data, `Request failed (${res.status})`));
+  if (!res.ok) throw new Error(userFacingError({ status: res.status, path, detail: readableError(data) }));
   if (res.status === 202 && data?.jobId && pollJob) {
     return pollQueuedJob(data.jobId, requestHeaders, jobTimeoutMs);
   }
@@ -510,7 +511,7 @@ function useProducts(params) {
         if (alive) setState({ products: data.products || [], total: data.total || 0, facets: data.facets || { brands: [], categories: [], categoryCounts: [] }, loading: false, error: '' });
       })
       .catch((err) => {
-        if (alive) setState({ products: [], total: 0, facets: { brands: [], categories: [], categoryCounts: [] }, loading: false, error: err.message });
+        if (alive) setState({ products: [], total: 0, facets: { brands: [], categories: [], categoryCounts: [] }, loading: false, error: userFacingError(err) });
       });
     return () => {
       alive = false;
@@ -535,7 +536,7 @@ function useRecommendedProducts(user, limit = 6) {
         if (alive) setState({ products: data.products || [], total: data.products?.length || 0, facets: { brands: [], categories: [], categoryCounts: [] }, loading: false, error: '' });
       })
       .catch((err) => {
-        if (alive) setState({ products: [], total: 0, facets: { brands: [], categories: [], categoryCounts: [] }, loading: false, error: err.message });
+        if (alive) setState({ products: [], total: 0, facets: { brands: [], categories: [], categoryCounts: [] }, loading: false, error: userFacingError(err) });
       });
     return () => {
       alive = false;
@@ -557,7 +558,7 @@ function useSimilarProducts(id, limit = 4) {
         if (alive) setState({ products: data.products || [], loading: false, error: '' });
       })
       .catch((err) => {
-        if (alive) setState({ products: [], loading: false, error: err.message });
+        if (alive) setState({ products: [], loading: false, error: userFacingError(err) });
       });
     return () => {
       alive = false;
@@ -578,7 +579,7 @@ function useProduct(id) {
         if (alive) setState({ product: data.product || null, loading: false, error: '' });
       })
       .catch((err) => {
-        if (alive) setState({ product: null, loading: false, error: err.message });
+        if (alive) setState({ product: null, loading: false, error: userFacingError(err) });
       });
     return () => {
       alive = false;
@@ -764,7 +765,7 @@ function ProductSection({ title, href, state, user }) {
       <div className="wrap">
         <div className="section-head"><h2>{title}</h2><a className="view-all" href={href}>View all ›</a></div>
         {loading && <ProductGridSkeleton count={6} />}
-        {error && <StatusPanel text={error} />}
+        {error && <StatusPanel text={userFacingError(error)} />}
         {!loading && !error && products.length === 0 && <EmptyProducts />}
         {!loading && !error && products.length > 0 && <div className="product-grid">{displayProducts.map((product) => <ProductCard key={product.id} product={product} user={user} tryOn={tryOns[product.id]} />)}</div>}
       </div>
@@ -807,7 +808,7 @@ function CategoriesPage() {
 
       <section className="wrap category-showcase-grid">
         {state.loading && <StatusPanel text="Loading categories..." />}
-        {state.error && <StatusPanel text={state.error} />}
+        {state.error && <StatusPanel text={userFacingError(state.error)} />}
         {!state.loading && !state.error && categoryCards.map((category) => {
           const previewImages = category.products.slice(0, 4).map((product) => product.imageUrl).filter(Boolean);
           const images = previewImages.length ? previewImages : [asset(category.fallbackImage)];
@@ -868,7 +869,7 @@ function ProductCard({ product, user, locked = false, tryOn, canTryOn = false, t
         )}
         {product.badge && <span className="badge">{product.badge}</span>}
         {hasUsableTryOn && <span className="badge tryon-badge">{hasTryOnVideo ? 'Video Try-On' : 'AI Try-On'}</span>}
-        {(tryOnLoading || tryOnVideoLoading) && <TryOnGenerating text={tryOnVideoLoading ? 'Generating video' : 'Generating try-on'} />}
+        <TryOnGenerating active={tryOnLoading || tryOnVideoLoading} failed={tryOnImageFailed} resultKey={generationResultKey(tryOn)} text={tryOnVideoLoading ? 'Generating video' : 'Generating try-on'} />
         {!locked && <span className="heart"><HeartIcon /></span>}
       </div>
       <div className="product-info">
@@ -902,8 +903,8 @@ function ProductCard({ product, user, locked = false, tryOn, canTryOn = false, t
             </button>
           )}
           {product.affiliateLink && <a className="shop-action" href={product.affiliateLink} target="_blank" rel="noreferrer" onClick={() => recordEvent('shop_click', { productId: product.id })}>Shop</a>}
-          {tryOnError && <p>{tryOnError}</p>}
-          {tryOnVideoError && <p>{tryOnVideoError}</p>}
+          {tryOnError && <p>{userFacingError(tryOnError)}</p>}
+          {tryOnVideoError && <p>{userFacingError(tryOnVideoError)}</p>}
         </div>
       )}
     </article>
@@ -962,7 +963,7 @@ function ClosetPage({ user, setUser }) {
       .then((data) => {
         setState({ items: data.items || [], outfits: data.outfits || [], stats: data.stats || {}, suggestions: data.suggestions || [], loading: false, error: '' });
       })
-      .catch((err) => setState({ items: [], outfits: [], stats: {}, suggestions: [], loading: false, error: err.message }));
+      .catch((err) => setState({ items: [], outfits: [], stats: {}, suggestions: [], loading: false, error: userFacingError(err) }));
   };
 
   useEffect(() => {
@@ -1125,7 +1126,7 @@ function ClosetPage({ user, setUser }) {
       setState((current) => ({ ...current, outfits: current.outfits.map((entry) => (entry.id === outfit.id ? data.outfit : entry)) }));
       setMessage(`Planned ${outfit.title} for ${formatDate(date)}.`);
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     }
   };
 
@@ -1140,7 +1141,7 @@ function ClosetPage({ user, setUser }) {
       setState((current) => ({ ...current, suggestions: data.suggestions || [] }));
       setMessage('Suggestions ready.');
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     }
   };
 
@@ -1173,7 +1174,7 @@ function ClosetPage({ user, setUser }) {
       setMessage('Closet look is ready.');
       if (data.outfit?.imageUrl) setFullscreenImage({ src: data.outfit.imageUrl, alt: data.outfit.title, title: data.outfit.title });
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     } finally {
       setGenerating(false);
     }
@@ -1191,7 +1192,7 @@ function ClosetPage({ user, setUser }) {
       setChat((current) => [...current, { role: 'assistant', text: data.reply || 'I found a few closet options for you.' }]);
       if (data.suggestions) setState((current) => ({ ...current, suggestions: data.suggestions }));
     } catch (err) {
-      setChat((current) => [...current, { role: 'assistant', text: err.message }]);
+      setChat((current) => [...current, { role: 'assistant', text: userFacingError(err) }]);
     } finally {
       setChatBusy(false);
     }
@@ -1224,7 +1225,7 @@ function ClosetPage({ user, setUser }) {
           <section className="stylist-preview-card">
             <div className="stylist-preview-frame">
               <ZoomableImage src={mainPreview} alt={latestOutfit?.title || 'FitLook body profile'} />
-              {generating && <TryOnGenerating text="Generating outfit" />}
+              <TryOnGenerating active={generating} resultKey={generationResultKey(latestOutfit)} text="Generating outfit" />
             </div>
             <div className="stylist-preview-strip">
               <span />
@@ -1335,7 +1336,7 @@ function ClosetPage({ user, setUser }) {
         <div className="closet-main">
           {message && <p className={`form-message closet-message ${/error|missing|not enough|failed|could not/i.test(message) ? 'error-message' : ''}`}>{message}</p>}
           {state.loading && <StatusPanel text="Loading your closet..." />}
-          {state.error && <StatusPanel text={state.error} />}
+          {state.error && <StatusPanel text={userFacingError(state.error)} />}
 
           {state.outfits.length > 0 && (
             <section className="closet-looks-section">
@@ -1397,7 +1398,7 @@ function ClosetComboPage({ user, setUser }) {
         }
       })
       .catch((err) => {
-        if (alive) setState({ items: [], suggestions: [], loading: false, error: err.message });
+        if (alive) setState({ items: [], suggestions: [], loading: false, error: userFacingError(err) });
       });
     return () => {
       alive = false;
@@ -1479,7 +1480,7 @@ function ClosetComboPage({ user, setUser }) {
       setState((current) => ({ ...current, suggestions: data.suggestions || [] }));
       setMessage('Combo ideas ready.');
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     }
   };
 
@@ -1510,7 +1511,7 @@ function ClosetComboPage({ user, setUser }) {
       setMessage('Combo preview is ready.');
       if (data.outfit?.imageUrl) setFullscreenImage({ src: data.outfit.imageUrl, alt: data.outfit.title, title: data.outfit.title });
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     } finally {
       setGenerating(false);
     }
@@ -1554,7 +1555,7 @@ function ClosetComboPage({ user, setUser }) {
           <button className="submit" type="button" disabled={generating || selectedIds.length === 0} onClick={() => generateOutfit()}>{generating ? 'Generating...' : 'Generate Combo On Me'}</button>
           {message && <p className={`form-message ${/error|missing|not enough|failed|could not/i.test(message) ? 'error-message' : ''}`}>{message}</p>}
           {state.loading && <StatusPanel text="Loading closet items..." />}
-          {state.error && <StatusPanel text={state.error} />}
+          {state.error && <StatusPanel text={userFacingError(state.error)} />}
         </div>
 
         <section className="combo-selection-panel closet-combo-selection-page" aria-label="Combo selection">
@@ -1622,7 +1623,7 @@ function ClosetItemsPage({ user, setUser }) {
         if (alive) setState({ items: data.items || [], loading: false, error: '' });
       })
       .catch((err) => {
-        if (alive) setState({ items: [], loading: false, error: err.message });
+        if (alive) setState({ items: [], loading: false, error: userFacingError(err) });
       });
     return () => {
       alive = false;
@@ -1641,7 +1642,7 @@ function ClosetItemsPage({ user, setUser }) {
       });
       setState((current) => ({ ...current, items: current.items.map((entry) => (entry.id === item.id ? data.item : entry)) }));
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     }
   };
 
@@ -1651,7 +1652,7 @@ function ClosetItemsPage({ user, setUser }) {
       setSelectedIds((current) => current.filter((id) => id !== item.id));
       setState((current) => ({ ...current, items: current.items.filter((entry) => entry.id !== item.id) }));
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     }
   };
 
@@ -1691,7 +1692,7 @@ function ClosetItemsPage({ user, setUser }) {
           </div>
         )}
         {state.loading && <StatusPanel text="Loading closet items..." />}
-        {state.error && <StatusPanel text={state.error} />}
+        {state.error && <StatusPanel text={userFacingError(state.error)} />}
         {!state.loading && !state.error && filteredItems.length === 0 && <EmptyProducts search={filter === 'all' ? '' : filter} />}
         <div className="closet-grid">
           {filteredItems.map((item) => (
@@ -1757,7 +1758,7 @@ function ClosetAddPage({ user, setUser }) {
       setUploadPreview('');
       setMessage('Added to your closet.');
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     } finally {
       setUploading(false);
     }
@@ -1829,28 +1830,87 @@ function ClosetAddPage({ user, setUser }) {
   );
 }
 
-function TryOnGenerating({ text = 'Try-on is being generated' }) {
-  const [progress, setProgress] = useState(7);
+function generationResultKey(result) {
+  if (!result?.imageUrl && !result?.videoUrl) return '';
+  // Regeneration reuses the media endpoint; timestamps identify the new result.
+  return JSON.stringify([result.id, result.updatedAt, result.videoGeneratedAt, result.createdAt, result.imageUrl, result.videoUrl]);
+}
 
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setProgress((current) => {
-        if (current >= 94) return current;
-        const step = current < 45 ? 7 : current < 76 ? 4 : 2;
-        return Math.min(94, current + step);
-      });
-    }, 850);
-    return () => window.clearInterval(timer);
-  }, []);
+function TryOnGenerating({ active = false, failed = false, resultKey = '', text = 'Try-on is being generated' }) {
+  const [revealing, setRevealing] = useState(false);
+  const wasActive = useRef(false);
+  const previousResult = useRef(resultKey);
+  const lastText = useRef(text);
+  const layer = useRef(null);
+
+  // Only an actual new result can start the reveal. Keep the same animation
+  // mounted so completion and an interrupted reveal cannot reset its orbits.
+  const finishing = !active && wasActive.current && !failed && resultKey && resultKey !== previousResult.current;
+  useLayoutEffect(() => {
+    if (active) {
+      if (!wasActive.current) previousResult.current = resultKey;
+      wasActive.current = true;
+      lastText.current = text;
+      setRevealing(false);
+    } else if (wasActive.current) {
+      wasActive.current = false;
+      setRevealing(Boolean(!failed && resultKey && resultKey !== previousResult.current));
+    } else if (failed) {
+      setRevealing(false);
+    }
+  }, [active, failed, resultKey, text]);
+
+  useLayoutEffect(() => {
+    if (active || !revealing || failed) return undefined;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches || !layer.current?.animate) {
+      setRevealing(false);
+      return undefined;
+    }
+    const animation = layer.current.animate([
+      { opacity: 1, offset: 0 },
+      { opacity: 1, offset: 0.15 },
+      { opacity: 0, offset: 1 }
+    ], { duration: 680, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards' });
+    animation.onfinish = () => setRevealing(false);
+    return () => {
+      animation.onfinish = null;
+      animation.cancel();
+    };
+  }, [active, failed, revealing]);
+
+  const visible = active || (!failed && (revealing || finishing));
+  if (!visible) return null;
+  const video = /video/i.test(active ? text : lastText.current);
+  const title = video ? 'Bringing your look to life' : 'Creating your look';
 
   return (
-    <div className="tryon-generating">
-      <div className="tryon-progress-copy">
-        <strong>{text}</strong>
-        <span>{progress}%</span>
+    <div ref={layer} className="tryon-generating" role="status" aria-live="polite" aria-busy={active} aria-label={active ? `${title}. This can take a moment.` : 'Your look is ready'} onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}>
+      <div className="tryon-magic-atmosphere" aria-hidden="true" />
+      <div className="tryon-magic-dust" aria-hidden="true">
+        {Array.from({ length: 22 }, (_, index) => (
+          <i key={index} style={{
+            '--dust-x': `${6 + ((index * 37) % 88)}%`,
+            '--dust-y': `${8 + ((index * 23) % 70)}%`,
+            '--dust-size': `${index % 5 === 0 ? 3 : 1.5}px`,
+            '--dust-delay': `${-index * 0.41}s`,
+            '--dust-duration': `${4 + (index % 4)}s`
+          }} />
+        ))}
       </div>
-      <div className="tryon-progress-track" aria-label={`${progress}% generated`}>
-        <span style={{ width: `${progress}%` }} />
+      <div className="tryon-magic-art" aria-hidden="true">
+        <div className="tryon-magic-halo" />
+        <div className="tryon-magic-orbit tryon-magic-orbit-one"><i /></div>
+        <div className="tryon-magic-orbit tryon-magic-orbit-two"><i /></div>
+        <div className="tryon-magic-orbit tryon-magic-orbit-three"><i /></div>
+        <div className="tryon-magic-orb">
+          <span className="tryon-magic-orb-light" />
+          <span className="tryon-magic-star" />
+        </div>
+      </div>
+      <div className="tryon-magic-copy" aria-hidden="true">
+        <span className="tryon-magic-eyebrow">LOOKMEFY STUDIO</span>
+        <strong>{title}</strong>
+        <span className="tryon-magic-caption">This can take a moment</span>
       </div>
     </div>
   );
@@ -1938,7 +1998,7 @@ function SearchPage({ user, setUser, tryOnMode = false }) {
         });
       }
     } catch (err) {
-      setTryOnErrors((current) => ({ ...current, [product.id]: err.message }));
+      setTryOnErrors((current) => ({ ...current, [product.id]: userFacingError(err) }));
     } finally {
       setTryOnLoading((current) => ({ ...current, [product.id]: false }));
     }
@@ -1961,7 +2021,7 @@ function SearchPage({ user, setUser, tryOnMode = false }) {
         });
       }
     } catch (err) {
-      setTryOnVideoErrors((current) => ({ ...current, [product.id]: err.message }));
+      setTryOnVideoErrors((current) => ({ ...current, [product.id]: userFacingError(err) }));
     } finally {
       setTryOnVideoLoading((current) => ({ ...current, [product.id]: false }));
     }
@@ -1997,7 +2057,7 @@ function SearchPage({ user, setUser, tryOnMode = false }) {
           <ActiveFilterChips values={filterValues} />
           <FilterPanel className="mobile-filters" facets={state.facets} values={filterValues} />
           {state.loading && <ProductGridSkeleton count={8} />}
-          {state.error && <StatusPanel text={state.error} />}
+          {state.error && <StatusPanel text={userFacingError(state.error)} />}
           {!state.loading && !state.error && state.products.length === 0 && <EmptyProducts search={title} />}
           {!state.loading && !state.error && state.products.length > 0 && (
             <div className="product-grid">
@@ -2082,7 +2142,7 @@ function CustomClothingTryOn({ setUser }) {
       }
       setMessage('Custom try-on ready.');
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     } finally {
       setLoading(false);
     }
@@ -2112,7 +2172,7 @@ function CustomClothingTryOn({ setUser }) {
               {garmentPreview ? <ZoomableImage src={garmentPreview} alt="Uploaded clothing preview" /> : <span>Garment preview</span>}
             </div>
             <div className="custom-preview result">
-              {loading && <TryOnGenerating />}
+              <TryOnGenerating active={loading} resultKey={generationResultKey(result)} />
               {result?.imageUrl ? (
                 <>
                   <ZoomableImage src={result.imageUrl} alt="Generated custom try-on" />
@@ -2199,13 +2259,13 @@ function StyleBotPage({ user, setUser }) {
             });
           }
         } catch (err) {
-          updateRun(id, (run) => ({ errors: { ...run.errors, [product.id]: err.message } }));
+          updateRun(id, (run) => ({ errors: { ...run.errors, [product.id]: userFacingError(err) } }));
         } finally {
           updateRun(id, (run) => ({ generating: { ...run.generating, [product.id]: false } }));
         }
       }));
     } catch (err) {
-      updateRun(id, () => ({ loading: false, searchError: err.message }));
+      updateRun(id, () => ({ loading: false, searchError: userFacingError(err) }));
     } finally {
       setBusy(false);
     }
@@ -2238,7 +2298,7 @@ function StyleBotPage({ user, setUser }) {
                 <div className="chat-row assistant">
                   <div className="chat-bubble wide">
                     {run.loading && <StatusPanel text="Searching Amazon public pages..." />}
-                    {run.searchError && <p className="form-message error-message">{run.searchError}</p>}
+                    {run.searchError && <p className="form-message error-message">{userFacingError(run.searchError)}</p>}
                     {!run.loading && !run.searchError && (
                       <>
                         <p className="chat-note">Found {run.products.length} products · try-ons generate automatically</p>
@@ -2293,7 +2353,7 @@ function StyleBotProduct({ product, tryOn, loading, error, onFullscreen }) {
         </div>
         <div className="style-generated">
           <span className="style-media-label">On You</span>
-          {loading && <TryOnGenerating />}
+          <TryOnGenerating active={loading} failed={tryOnImageFailed} resultKey={generationResultKey(tryOn)} />
           {hasUsableTryOn ? (
             <>
               <ZoomableImage src={tryOn.imageUrl} alt={`AI try-on for ${product.name}`} onError={() => setTryOnImageFailed(true)} />
@@ -2311,7 +2371,7 @@ function StyleBotProduct({ product, tryOn, loading, error, onFullscreen }) {
         <div className="price-row"><span className="price">{formatMoney(product.price, product.currency)}</span></div>
         {product.description && <p className="style-result-description">{product.description}</p>}
         {tags.length > 0 && <div className="style-result-tags">{tags.map((tag) => <span key={tag}>{tag}</span>)}</div>}
-        {error && <p className="form-message error-message">{error}</p>}
+        {error && <p className="form-message error-message">{userFacingError(error)}</p>}
         <div className="style-result-actions">
           {product.affiliateLink && <a className="button" href={product.affiliateLink} target="_blank" rel="noreferrer" onClick={() => recordEvent('shop_click', { query: product.name, metadata: { product } })}>Shop ↗</a>}
         </div>
@@ -2381,7 +2441,7 @@ function TokenPage({ user, setUser }) {
         else setMessage('Payment is still pending. Refresh this page in a moment to check again.');
       })
       .catch((err) => {
-        if (alive) setMessage(err.message);
+        if (alive) setMessage(userFacingError(err));
       });
     return () => {
       alive = false;
@@ -2402,7 +2462,7 @@ function TokenPage({ user, setUser }) {
       });
       window.location.assign(data.redirectUrl);
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
       setCheckoutLoading(false);
     }
   };
@@ -2507,7 +2567,7 @@ function ProfilePage({ user, setUser }) {
       setPreview('');
       setMessage(data.user?.bodyPhotoStatus === 'generating' ? 'Photo saved. Full-body try-on profile is preparing in the background.' : 'Profile photo updated.');
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     } finally {
       setSaving(false);
     }
@@ -2766,7 +2826,7 @@ function ProductPage({ id, user, setUser }) {
         });
       }
     } catch (err) {
-      setTryOnError(err.message);
+      setTryOnError(userFacingError(err));
     } finally {
       setTryOnLoading(false);
     }
@@ -2792,7 +2852,7 @@ function ProductPage({ id, user, setUser }) {
         });
       }
     } catch (err) {
-      setTryOnVideoError(err.message);
+      setTryOnVideoError(userFacingError(err));
     } finally {
       setTryOnVideoLoading(false);
     }
@@ -2835,7 +2895,7 @@ function ProductPage({ id, user, setUser }) {
                 <FullscreenIcon />
               </button>
             )}
-            {(tryOnLoading || tryOnVideoLoading) && <TryOnGenerating text={tryOnVideoLoading ? 'Generating video' : 'Generating try-on'} />}
+            <TryOnGenerating active={tryOnLoading || tryOnVideoLoading} failed={tryOnImageFailed} resultKey={generationResultKey(tryOn)} text={tryOnVideoLoading ? 'Generating video' : 'Generating try-on'} />
             {swapPreview && (
               <button
                 className="original-product-preview"
@@ -2887,8 +2947,8 @@ function ProductPage({ id, user, setUser }) {
                 </button>
               )}
             </div>
-            {tryOnError && <p className="form-message error-message">{tryOnError}</p>}
-            {tryOnVideoError && <p className="form-message error-message">{tryOnVideoError}</p>}
+            {tryOnError && <p className="form-message error-message">{userFacingError(tryOnError)}</p>}
+            {tryOnVideoError && <p className="form-message error-message">{userFacingError(tryOnVideoError)}</p>}
           </div>
         </div>
       </section>
@@ -3121,7 +3181,7 @@ function AuthPage({ mode, setUser }) {
       window.history.pushState({}, '', '/search');
       window.dispatchEvent(new PopStateEvent('popstate'));
     } catch (err) {
-      setMessage(err.message);
+      setMessage(userFacingError(err));
     }
   };
 
