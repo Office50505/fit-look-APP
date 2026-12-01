@@ -23,6 +23,22 @@ class AppDelegate: ExpoAppDelegate, ExpoReactNativeFactoryProvider {
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  // UIKit must connect a scene before Expo creates the window and starts RN.
+  // Register the delegate explicitly as well as in Info.plist so an archive
+  // cannot fall back to the pre-scene lifecycle used by rejected build 34.
+  public func application(
+    _ application: UIApplication,
+    configurationForConnecting connectingSceneSession: UISceneSession,
+    options: UIScene.ConnectionOptions
+  ) -> UISceneConfiguration {
+    let configuration = UISceneConfiguration(
+      name: "Default Configuration",
+      sessionRole: connectingSceneSession.role
+    )
+    configuration.delegateClass = ExpoAppSceneDelegate.self
+    return configuration
+  }
+
   // Linking API
   public override func application(
     _ app: UIApplication,

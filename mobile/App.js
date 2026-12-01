@@ -1,5 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { resolveFashionAction } from './src/fashionActions';
+import TryOnLoading from './src/GenerationOverlay';
+import { userFacingError } from './src/userFacingError';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { BlurView } from 'expo-blur';
 import { useFonts } from 'expo-font';
@@ -27,6 +29,7 @@ import {
   Platform,
   Pressable,
   RefreshControl,
+  requireNativeComponent,
   ScrollView,
   StyleSheet,
   Text,
@@ -61,6 +64,22 @@ const NativePagerViewAvailable = Boolean(
 const AnimatedNativePagerView = NativePagerViewAvailable
   ? Animated.createAnimatedComponent(NativePagerView)
   : null;
+const RootPagerGestureBoundary = Platform.OS === 'ios'
+  && UIManager.getViewManagerConfig?.('NestedCarouselBoundary')
+  ? requireNativeComponent('NestedCarouselBoundary')
+  : View;
+const iosMajorVersion = Platform.OS === 'ios'
+  ? Number.parseInt(String(Platform.Version || '0').split('.')[0], 10) || 0
+  : 0;
+const NativeLiquidTabBarAvailable = Boolean(
+  Platform.OS === 'ios'
+  && Platform.isPad !== true
+  && iosMajorVersion >= 26
+  && UIManager.getViewManagerConfig?.('NativeLiquidTabBar')
+);
+const NativeLiquidTabBarView = NativeLiquidTabBarAvailable
+  ? requireNativeComponent('NativeLiquidTabBar')
+  : null;
 const LegacySafeAreaView = Platform.OS === 'ios'
   ? require('react-native').SafeAreaView
   : View;
@@ -90,6 +109,8 @@ import { subscriptionTerms } from './src/paymentTerms';
 import { categories, images, infoPages, policyPages } from './src/assets';
 import { calculateCreditPercentage, isMarketplaceProduct, normalizeAiStudioProductList, normalizeCatalogProducts, normalizeProduct, normalizeProducts, productDetailPolicy, productCategoryPresentation, resolveImageUrl, verifiedProductBrand, verifiedProductRating } from './src/products';
 import { routeTransitionSpec } from './src/gestureNavigation';
+import { createPagerSwipeOwnership } from './src/pagerSwipeOwnership';
+import PagerAwareHorizontalScrollView, { PagerSwipeOwnershipContext } from './src/PagerAwareHorizontalScrollView';
 import { nativeAppearanceStyles } from './src/nativeAppearance';
 import {
   STOREKIT_CONSUMABLE_PRODUCT_IDS,
@@ -542,7 +563,7 @@ class ScreenErrorBoundary extends Component {
         <ScrollView contentContainerStyle={styles.scrollContent} {...screenScrollProps}>
           <View style={styles.statusPanel}>
             <Text style={styles.statusTitle}>Screen could not open</Text>
-            <Text style={styles.statusText}>{this.state.error?.message || 'Try another tab or reload the app.'}</Text>
+            <Text style={styles.statusText}>Something went wrong. Try another tab or reopen the app.</Text>
             <AppButton label="Go Home" icon="home-outline" onPress={this.props.onHome} />
           </View>
         </ScrollView>
@@ -835,10 +856,7 @@ function tryOnProfileBlockMessage(user) {
 }
 
 function aiFeatureErrorMessage(error, fallback = 'AI request could not be completed. Try again in a moment.') {
-  const message = String(error?.message || '').trim();
-  if (!message) return fallback;
-  if (isMissingRouteError(message)) return 'This AI feature is unavailable right now. Please try again later.';
-  return message;
+  return userFacingError(error, fallback);
 }
 
 function aiStudioErrorMessage(error) {
@@ -856,7 +874,7 @@ function aiStudioErrorMessage(error) {
   if (/not enough (?:tokens|credits)|insufficient (?:tokens|credits)/i.test(combined)) {
     return 'You do not have enough credits for this request.';
   }
-  if (isMissingRouteError(message)) return 'Your stylist is unavailable on the running backend. Please try again later.';
+  if (isMissingRouteError(message)) return 'Your stylist is temporarily unavailable. Please try again later.';
   return "Your stylist couldn't respond. Please try again.";
 }
 
@@ -1757,7 +1775,7 @@ function useProducts(params, token) {
       })
       .catch((error) => {
         if (!alive) return;
-        setState((current) => ({ ...current, loading: false, error: error.message }));
+        setState((current) => ({ ...current, loading: false, error: userFacingError(error) }));
       });
     return () => {
       alive = false;
@@ -1833,7 +1851,7 @@ function usePagedShopProducts(filters, token, missionPreset, pageSize = shopProd
       } catch (error) {
         if (!page.alive) return;
         page.failed = true;
-        setState((current) => ({ ...current, loading: false, loadingMore: false, error: firstPage ? error.message : '', loadMoreError: firstPage ? '' : error.message }));
+        setState((current) => ({ ...current, loading: false, loadingMore: false, error: firstPage ? userFacingError(error) : '', loadMoreError: firstPage ? '' : userFacingError(error) }));
       } finally {
         page.inFlight = false;
       }
@@ -1887,7 +1905,7 @@ function useRecommendedProducts(user, token, limit = 8, refreshKey = 0) {
       })
       .catch((error) => {
         if (!alive) return;
-        setState((current) => ({ ...current, loading: false, error: error.message }));
+        setState((current) => ({ ...current, loading: false, error: userFacingError(error) }));
       });
     return () => {
       alive = false;
@@ -1917,7 +1935,7 @@ function useApiState(path, token, enabled = true, emptyData = {}) {
         }
       })
       .catch((error) => {
-        if (alive) setState((current) => ({ ...current, loading: false, error: error.message }));
+        if (alive) setState((current) => ({ ...current, loading: false, error: userFacingError(error) }));
       });
     return () => {
       alive = false;
@@ -2563,6 +2581,43 @@ function BottomNav({ route = { name: 'home' }, onNavigate = () => {}, tabProgres
   );
 }
 
+function NativeLiquidBottomNav({ route = { name: 'home' }, user, visible, onNavigateRoot }) {
+  const routeName = route?.name || 'home';
+  const [pendingRoute, setPendingRoute] = useState('');
+  const routeToIndex = useMemo(() => Object.fromEntries(
+    IOS_SYSTEM_TAB_ITEMS.map((item, index) => [item.route, index])
+  ), []);
+  const nativeItems = useMemo(() => IOS_SYSTEM_TAB_ITEMS.map((item) => ({
+    ...item,
+    enabled: !['stylebot', 'closet'].includes(item.route) || Boolean(user)
+  })), [user]);
+
+  useEffect(() => {
+    if (pendingRoute && routeName === pendingRoute) setPendingRoute('');
+  }, [pendingRoute, routeName]);
+
+  const handleNativeSelect = useCallback((event) => {
+    const selectedRoute = String(event?.nativeEvent?.route || '');
+    if (!routeToIndex.hasOwnProperty(selectedRoute)) return;
+    setPendingRoute(selectedRoute);
+    const didNavigate = onNavigateRoot?.(selectedRoute);
+    if (didNavigate === false) setPendingRoute('');
+  }, [onNavigateRoot, routeToIndex]);
+
+  if (!NativeLiquidTabBarView) return null;
+  const selectedRoute = pendingRoute || routeName;
+  const selectedIndex = routeToIndex[selectedRoute] ?? routeToIndex.home;
+  return (
+    <NativeLiquidTabBarView
+      items={nativeItems}
+      selectedIndex={selectedIndex}
+      barHidden={!visible}
+      onSelect={handleNativeSelect}
+      style={styles.nativeLiquidTabHost}
+    />
+  );
+}
+
 function Hero({ compact, onNavigate }) {
   return (
     <View style={[styles.hero, compact && styles.heroCompact]}>
@@ -2598,7 +2653,7 @@ function StatusPanel({ loading, error, empty, text }) {
           <Ionicons name={error ? 'alert-circle-outline' : 'sparkles-outline'} size={22} color={error ? '#9b5658' : '#0f766e'} />
         </View>
         <Text style={styles.statusTitle}>{error ? 'Something needs attention' : 'No products yet'}</Text>
-        <Text style={styles.statusText}>{error || text || 'Products will appear here as soon as the catalog is available.'}</Text>
+        <Text style={styles.statusText}>{error ? userFacingError(error) : text || 'Products will appear here as soon as the catalog is available.'}</Text>
       </View>
     );
   }
@@ -2664,9 +2719,9 @@ function ProductGridSkeleton({ count = 6 }) {
 
 function HorizontalProductSkeleton({ count = 4 }) {
   return (
-    <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.horizontalList}>
+    <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.horizontalList}>
       {Array.from({ length: count }).map((_, index) => <ProductCardSkeleton key={`horizontal-product-skeleton-${index}`} variant="carousel" />)}
-    </ScrollView>
+    </PagerAwareHorizontalScrollView>
   );
 }
 
@@ -2846,7 +2901,7 @@ function ReportContentAction({ content }) {
       setState('received'); setMessage('Report received for review. This does not confirm that the content has been removed.');
     } catch (error) {
       if (request !== generation.current) return;
-      setState('error'); setMessage(error.message || 'Report receipt could not be confirmed. Retry or contact support.');
+      setState('error'); setMessage(userFacingError(error, 'Report receipt could not be confirmed. Retry or contact support.'));
     } finally { if (request === generation.current) submitting.current = false; }
   };
   const canSubmit = ['ready', 'error'].includes(state) && Boolean(owner && content);
@@ -2921,7 +2976,7 @@ const ProductCard = memo(function ProductCard({ product, tryOn, loading, videoLo
         {locked ? <View style={styles.lockOverlay}><Ionicons name="lock-closed" size={22} color="#fff" /></View> : null}
         {hasTryOnImage ? <Text style={styles.badge}>{tryOnLabel}</Text> : product?.isNew ? <Text style={styles.badge}>New</Text> : product?.badge ? <Text style={styles.badge}>{product.badge}</Text> : null}
         {onAddToWishlist && !locked ? <WishlistDoneButton saved={isWishlisted} compact={variant === 'carousel'} onPress={() => onAddToWishlist(product)} /> : null}
-        {loading || videoLoading ? <TryOnLoading text={videoLoading ? 'Video' : 'Generating'} /> : null}
+        <TryOnLoading active={Boolean(loading || videoLoading)} failed={Boolean(error || videoError)} resultKey={tryOnMediaVersion(tryOn)} text={videoLoading ? 'Generating video' : 'Generating try-on'} />
       </View>
       <View style={[styles.productBody, useStableGridBody && styles.productGridCardBody]}>
         <Text style={styles.productTitle} numberOfLines={2}>{product?.title || product?.name || 'Untitled product'}</Text>
@@ -2960,8 +3015,8 @@ const ProductCard = memo(function ProductCard({ product, tryOn, loading, videoLo
           />
         ) : null}
         {hasTryOnImage || videoUri ? <ReportContentAction content={reportContentReference(tryOn, 'product_tryon')} /> : null}
-        {error ? <Text style={styles.errorText}>{error}</Text> : null}
-        {videoError ? <Text style={styles.errorText}>{videoError}</Text> : null}
+        {error ? <Text style={styles.errorText}>{userFacingError(error)}</Text> : null}
+        {videoError ? <Text style={styles.errorText}>{userFacingError(videoError)}</Text> : null}
       </View>
     </Pressable>
   );
@@ -3706,7 +3761,7 @@ function HomeOfferCards({ offers = [], onNavigate }) {
   if (!offers.length) return null;
   return (
     <View style={styles.homeOfferSection}>
-      <ScrollView {...horizontalScrollProps} contentContainerStyle={[styles.homeOfferTrack, layout.isTablet && styles.homeOfferTrackTablet]}>
+      <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={[styles.homeOfferTrack, layout.isTablet && styles.homeOfferTrackTablet]}>
         {offers.map((offer) => (
           <TouchableOpacity
             key={offer.id}
@@ -3728,7 +3783,7 @@ function HomeOfferCards({ offers = [], onNavigate }) {
             </View>
           </TouchableOpacity>
         ))}
-      </ScrollView>
+      </PagerAwareHorizontalScrollView>
     </View>
   );
 }
@@ -3891,7 +3946,7 @@ function HomeCuratedStyleRail({ products = [], onNavigate, onAddToWishlist, wish
   return (
     <View style={styles.homeStudioPanel}>
       <HomeStudioSectionHead title="Curated for Your Style" subtitle="Discover pieces and looks you'll love." onPress={() => onNavigate('shop')} />
-      <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.homeStudioLookRow}>
+      <PagerAwareHorizontalScrollView testID="home-curated-products" {...horizontalScrollProps} contentContainerStyle={styles.homeStudioLookRow}>
         {visibleProducts.map((product) => (
           <HomeStudioLookCard
             key={`${itemKeyPrefix}-${product.id}`}
@@ -3904,7 +3959,7 @@ function HomeCuratedStyleRail({ products = [], onNavigate, onAddToWishlist, wish
             isWishlisted={wishlistIds?.has(product.id)}
           />
         ))}
-      </ScrollView>
+      </PagerAwareHorizontalScrollView>
     </View>
   );
 }
@@ -4181,7 +4236,7 @@ function ConciergeSuggestionCard({ product, fallback, featured, onOpenProduct, o
       >
         {product ? <ProductImage product={product} tryOn={tryOn} style={styles.conciergeSuggestionImage} alt={product.title || product.name} /> : <ResilientImage source={source} fallbackSource={images.hero} style={styles.conciergeSuggestionImage} resizeMode="cover" fallbackIcon="shirt-outline" />}
         {tryOn?.imageUrl ? <Text style={styles.badge}>AI Try-On</Text> : null}
-        {tryOnLoading ? <TryOnLoading text="Generating" /> : null}
+        <TryOnLoading active={Boolean(tryOnLoading)} failed={Boolean(tryOnError)} resultKey={tryOnMediaVersion(tryOn)} text="Generating try-on" />
         {featured ? (
           <TouchableOpacity style={styles.conciergeSparkButton} onPress={onTryOn || onShop}>
             <Ionicons name="sparkles" size={24} color="#050505" />
@@ -4206,14 +4261,14 @@ function ConciergeSuggestionCard({ product, fallback, featured, onOpenProduct, o
           <Text style={styles.conciergeShopText}>{tryOnLoading ? 'Generating...' : actionLabel}</Text>
         </TouchableOpacity>
         {tryOn?.imageUrl ? <ReportContentAction content={reportContentReference(tryOn, isOnlineAiStudioProduct(product) ? 'external_tryon' : 'product_tryon')} /> : null}
-        {tryOnError ? <Text style={styles.errorText}>{tryOnError}</Text> : null}
+        {tryOnError ? <Text style={styles.errorText}>{userFacingError(tryOnError)}</Text> : null}
         {product?.id && !onlineProduct && onShop && onTryOn ? <TouchableOpacity style={styles.conciergeExternalLink} onPress={onShop}><Text style={styles.conciergeExternalLinkText}>View product</Text></TouchableOpacity> : null}
       </View>
     </View>
   );
 }
 
-function AiStudioOutfitCard({ outfit, onSelect, onCompare }) {
+function AiStudioOutfitCard({ outfit, onSelect, onCompare, generating = false }) {
   const items = [...(Array.isArray(outfit?.items) ? outfit.items : []), ...(Array.isArray(outfit?.products) ? outfit.products : [])];
   return (
     <View style={styles.aiOutfitCard}>
@@ -4225,21 +4280,24 @@ function AiStudioOutfitCard({ outfit, onSelect, onCompare }) {
       {onSelect ? <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Select outfit ${outfit.title}`} onPress={onSelect}><Text style={styles.aiFollowUpText}>Select this look</Text></TouchableOpacity> : null}
       {onCompare ? <TouchableOpacity accessibilityRole="button" accessibilityLabel="Compare outfits" onPress={onCompare}><Text style={styles.aiFollowUpText}>Compare looks</Text></TouchableOpacity> : null}
       {items.length ? (
-        <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.aiOutfitItems}>
+        <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.aiOutfitItems}>
           {items.map((item) => (
             <View style={styles.aiOutfitItem} key={item.id || item.name}>
-              {item.imageUrl ? (
-                <ResilientImage source={{ uri: imageUrl(item.imageUrl) }} style={styles.aiOutfitItemImage} resizeMode="cover" />
-              ) : (
-                <View style={styles.aiOutfitItemFallback}>
-                  <Ionicons name="shirt-outline" size={20} color="#9b5658" />
-                </View>
-              )}
+              <View style={styles.aiOutfitItemMedia}>
+                {item.imageUrl ? (
+                  <ResilientImage source={{ uri: imageUrl(item.imageUrl) }} style={styles.aiOutfitItemImage} resizeMode="cover" />
+                ) : (
+                  <View style={styles.aiOutfitItemFallback}>
+                    <Ionicons name="shirt-outline" size={20} color="#9b5658" />
+                  </View>
+                )}
+                <TryOnLoading active={generating} text="Generating outfit" />
+              </View>
               <Text style={styles.aiOutfitItemName} numberOfLines={2}>{item.name || 'Wardrobe item'}</Text>
               <Text style={styles.aiOutfitItemMeta} numberOfLines={1}>{[item.category, item.color].filter(Boolean).join(' · ') || 'Wardrobe'}</Text>
             </View>
           ))}
-        </ScrollView>
+        </PagerAwareHorizontalScrollView>
       ) : null}
     </View>
   );
@@ -4590,7 +4648,7 @@ function HomeScreen({ onNavigate, user, token, onAddToWishlist, wishlistIds, reg
         {shopLooks.loadingMore && shopLookProducts.length ? <ActivityIndicator style={styles.shopProductLoadingMore} color="#252221" /> : null}
         {shopLooks.loadMoreError ? (
           <TouchableOpacity accessibilityRole="button" style={styles.shopProductRetry} onPress={shopLooks.retryLoadMore}>
-            <Text style={styles.shopProductRetryText}>{shopLooks.loadMoreError} Tap to retry.</Text>
+            <Text style={styles.shopProductRetryText}>{userFacingError(shopLooks.loadMoreError)} Tap to retry.</Text>
           </TouchableOpacity>
         ) : null}
         {shopLookProducts.length ? (
@@ -4626,9 +4684,9 @@ function FilterChips({ selected, options, onSelect, compact, wrap }) {
   if (wrap) return <View style={[styles.chipRow, styles.wrappedChipRow]}>{content}</View>;
 
   return (
-    <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.chipRow}>
+    <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.chipRow}>
       {content}
-    </ScrollView>
+    </PagerAwareHorizontalScrollView>
   );
 }
 
@@ -4967,6 +5025,7 @@ function ShopScreen({ initial = {}, tryOnMode, user, setUser, token, onNavigate,
     const existing = tryOns[product.id];
     setTryOnLoading((current) => ({ ...current, [product.id]: true }));
     setTryOnErrors((current) => ({ ...current, [product.id]: '' }));
+    setTryOnVideoErrors((current) => ({ ...current, [product.id]: '' }));
     try {
       const data = await api(`/tryons/${product.id}`, {
         method: 'POST',
@@ -5169,7 +5228,7 @@ function ShopScreen({ initial = {}, tryOnMode, user, setUser, token, onNavigate,
         </View>}
         ListFooterComponent={state.loadingMore ? <ActivityIndicator style={styles.shopProductLoadingMore} color="#252221" /> : state.loadMoreError || state.error ? (
           <TouchableOpacity accessibilityRole="button" style={styles.shopProductRetry} onPress={state.retryLoadMore}>
-            <Text style={styles.shopProductRetryText}>{state.loadMoreError || state.error} Tap to retry.</Text>
+            <Text style={styles.shopProductRetryText}>{userFacingError(state.loadMoreError || state.error)} Tap to retry.</Text>
           </TouchableOpacity>
         ) : null}
       />
@@ -5205,7 +5264,7 @@ function ProductScreen({ id, user, setUser, token, onNavigate, onBack, onRequire
     setState({ product: null, loading: true, error: '' });
     api(`/products/${encodeURIComponent(id)}`)
       .then((data) => alive && setState({ product: data.product ? normalizeProduct(data.product) : null, loading: false, error: '' }))
-      .catch((error) => alive && setState({ product: null, loading: false, error: error.message }));
+      .catch((error) => alive && setState({ product: null, loading: false, error: userFacingError(error) }));
     return () => {
       alive = false;
     };
@@ -5264,6 +5323,7 @@ function ProductScreen({ id, user, setUser, token, onNavigate, onBack, onRequire
     scrollToTryOnPreview();
     setTryOnLoading(true);
     setTryOnError('');
+    setTryOnVideoError('');
     try {
       const regenerate = Boolean(tryOn?.imageUrl);
       const data = await api(`/tryons/${state.product.id}`, {
@@ -5402,7 +5462,7 @@ function ProductScreen({ id, user, setUser, token, onNavigate, onBack, onRequire
       <ProductTopBar onNavigate={onNavigate} user={user} onBack={onBack} showSearch={false} />
       <ScrollView ref={productScrollRef} contentContainerStyle={styles.productDetailContent} {...screenScrollProps}>
       <View style={[styles.productHeroMedia, layout.isTablet && styles.productHeroMediaTablet, { height: mediaHeight, width: mediaWidth }]}>
-        <ScrollView ref={mediaScrollRef} {...horizontalScrollProps} pagingEnabled contentContainerStyle={styles.productMediaTrack}>
+        <PagerAwareHorizontalScrollView ref={mediaScrollRef} {...horizontalScrollProps} pagingEnabled contentContainerStyle={styles.productMediaTrack}>
           {mediaItems.map((item, index) => (
             <Pressable key={item.key} style={[styles.productMediaSlide, { width: mediaWidth }]} onPress={() => item.type !== 'video' && item.uri && setLightbox(item.uri)}>
               {item.type === 'video' ? (
@@ -5418,7 +5478,7 @@ function ProductScreen({ id, user, setUser, token, onNavigate, onBack, onRequire
               {mediaItems.length > 1 ? <Text style={styles.productMediaCount}>{index + 1}/{mediaItems.length}</Text> : null}
             </Pressable>
           ))}
-        </ScrollView>
+        </PagerAwareHorizontalScrollView>
         <TouchableOpacity
           accessibilityRole="button"
           accessibilityLabel={isWishlisted ? 'Remove product from wishlist' : 'Add product to wishlist'}
@@ -5434,8 +5494,18 @@ function ProductScreen({ id, user, setUser, token, onNavigate, onBack, onRequire
             <Text style={styles.productSwipeText}>Slide to compare</Text>
           </View>
         ) : null}
-        {tryOnLoading || tryOnVideoLoading ? <TryOnLoading text={tryOnVideoLoading ? 'Generating video' : 'Generating try-on'} large /> : null}
+        <TryOnLoading
+          active={Boolean(tryOnLoading || tryOnVideoLoading)}
+          failed={Boolean(tryOnError || tryOnVideoError)}
+          resultKey={tryOnMediaVersion(tryOn)}
+          text={tryOnVideoLoading ? 'Generating video' : 'Generating try-on'}
+        />
       </View>
+      {tryOnError || tryOnVideoError ? (
+        <View accessibilityRole="alert" accessibilityLiveRegion="polite" style={styles.productGenerationError}>
+          <Text style={styles.errorText}>{userFacingError(tryOnError || tryOnVideoError)}</Text>
+        </View>
+      ) : null}
 
       <View style={styles.productSummary}>
         {productBrand ? <Text style={styles.productBrandLabel}>{productBrand}</Text> : null}
@@ -5506,8 +5576,6 @@ function ProductScreen({ id, user, setUser, token, onNavigate, onBack, onRequire
           </Text> : null}
         </View>
         {tryOn?.imageUrl || tryOn?.videoUrl ? <AiPreviewNote content={reportContentReference(tryOn, 'product_tryon')} /> : null}
-        {tryOnError ? <Text style={styles.errorText}>{tryOnError}</Text> : null}
-        {tryOnVideoError ? <Text style={styles.errorText}>{tryOnVideoError}</Text> : null}
       </View>
 
       <View style={styles.productStorySection}>
@@ -5694,9 +5762,9 @@ function AuthScreen({ mode, setUser, setToken, onNavigate, onAuthenticated, onBa
       setOtp('');
       setOtpSession(data.otpSession || '');
       setOtpSent(true);
-      setMessage(data.message ? `${data.message}. Enter the code from SMS.` : 'OTP sent. Enter the code from SMS.');
+      setMessage('OTP sent. Enter the code from SMS.');
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       authRequestRef.current = false;
       setLoading(false);
@@ -5724,7 +5792,7 @@ function AuthScreen({ mode, setUser, setToken, onNavigate, onAuthenticated, onBa
       setSignupStage('details');
       setMessage('');
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       authRequestRef.current = false;
       setLoading(false);
@@ -5753,7 +5821,7 @@ function AuthScreen({ mode, setUser, setToken, onNavigate, onAuthenticated, onBa
       });
       await finishAuthenticated(data);
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       authRequestRef.current = false;
       setLoading(false);
@@ -5779,9 +5847,9 @@ function AuthScreen({ mode, setUser, setToken, onNavigate, onAuthenticated, onBa
       setOtpSession(data.otpSession || '');
       setOtpSent(true);
       setResetStage('otp');
-      setMessage(data.message ? `${data.message}. Enter the code from SMS.` : 'OTP sent. Enter the code from SMS.');
+      setMessage('OTP sent. Enter the code from SMS.');
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       authRequestRef.current = false;
       setLoading(false);
@@ -5811,7 +5879,7 @@ function AuthScreen({ mode, setUser, setToken, onNavigate, onAuthenticated, onBa
       clearPasswordDrafts();
       setMessage('');
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       authRequestRef.current = false;
       setLoading(false);
@@ -5847,7 +5915,7 @@ function AuthScreen({ mode, setUser, setToken, onNavigate, onAuthenticated, onBa
       });
       await finishAuthenticated(data);
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       authRequestRef.current = false;
       setLoading(false);
@@ -5989,7 +6057,7 @@ function AuthScreen({ mode, setUser, setToken, onNavigate, onAuthenticated, onBa
         setSignupStage('otp');
         setMessage('Mobile verification expired. Request a new OTP to continue your profile setup.');
       } else {
-        setMessage(isMissingRouteError(error.message) ? 'Profile setup is not active on the running backend. Restart the backend, then try again.' : error.message);
+        setMessage(isMissingRouteError(error.message) ? 'Profile setup is temporarily unavailable. Please try again later.' : userFacingError(error));
       }
     } finally {
       authRequestRef.current = false;
@@ -7051,13 +7119,13 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
         status: 'ready',
         source: visualProfile.source || detection.source || 'basic',
         confidence: visualProfile.confidence ?? detection.confidence,
-        message: detection.message || 'Review the item name, type, and color before saving.'
+        message: 'Review the item name, type, and color before saving.'
       });
-      setMessage(detection.message || 'Item details added. Review the name, type, and color before saving.');
+      setMessage('Item details added. Review the name, type, and color before saving.');
     } catch (error) {
       const missingRoute = isMissingRouteError(error.message);
       const detectionMessage = missingRoute
-        ? 'Detection service is not active on the running backend. Restart the backend, then try again.'
+        ? 'Clothing detection is temporarily unavailable. You can enter the details manually.'
         : 'AI detection is unavailable right now. You can still fill the details manually and save this item.';
       setItemDetection({
         status: 'error',
@@ -7095,7 +7163,7 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
       });
       closet.reload();
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       setBusy('');
     }
@@ -7155,7 +7223,7 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
       closet.reload();
       onNavigate('closet', { view: 'stylist', selectedCategoryKey: savedTab?.key, selectedItemId: savedItem?.id });
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       setBusy('');
     }
@@ -7251,7 +7319,7 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
       setSuggestionOverrides(mergeWardrobeSuggestions(localSuggestions, data.suggestions || []));
       setMessage('Suggestions ready.');
     } catch (error) {
-      setMessage(localSuggestions.length ? 'Fresh wardrobe ideas ready.' : error.message);
+      setMessage(localSuggestions.length ? 'Fresh wardrobe ideas ready.' : userFacingError(error));
     } finally {
       setBusy('');
     }
@@ -7291,7 +7359,7 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
       setMessage('Closet item removed.');
       closet.reload();
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       setBusy('');
     }
@@ -7426,7 +7494,7 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
                 <ActivityIndicator size="small" color="#9b5658" />
               </View>
             ) : activeAddSectionItems.length ? (
-              <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.addStudioSavedTrack}>
+              <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.addStudioSavedTrack}>
                 {activeAddSectionItems.map((item) => (
                   <TouchableOpacity key={item.id} style={styles.addStudioSavedCard} activeOpacity={0.86} onPress={() => openSavedAddSectionItem(item)}>
                     <ResilientImage source={item.imageUrl ? { uri: imageUrl(item.imageUrl) } : null} style={styles.addStudioSavedImage} resizeMode="cover" fallbackIcon="shirt-outline" />
@@ -7434,7 +7502,7 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
                     <Text style={styles.addStudioSavedMeta} numberOfLines={1}>{[item.color, wardrobeCategoryTabs.find((tab) => tab.key === wardrobeTabKeyForItem(item))?.label].filter(Boolean).map(titleCase).join(' | ')}</Text>
                   </TouchableOpacity>
                 ))}
-              </ScrollView>
+              </PagerAwareHorizontalScrollView>
             ) : (
               <View style={styles.addStudioSavedEmpty}>
                 <Ionicons name="shirt-outline" size={22} color="#9b5658" />
@@ -7558,7 +7626,7 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
                       <Ionicons name="arrow-forward" size={15} color="#fff" />
                     </TouchableOpacity>
                   </View>}
-                  {busy === 'generate' ? <View style={styles.previewGenerating}><ActivityIndicator color="#fff" /><Text style={styles.previewGeneratingText}>Generating look</Text></View> : null}
+                  <TryOnLoading active={busy === 'generate'} failed={Boolean(busy !== 'generate' && message !== 'Closet look is ready.')} resultKey={tryOnMediaVersion(generatedWardrobeOutfit)} text="Generating outfit" />
                 </Pressable>
                 <View style={[styles.wardrobeCategoryRail, compactWardrobePreview && styles.wardrobeCategoryRailCompact, layout.isTablet && styles.wardrobeCategoryRailTablet, styles.wardrobeCategoryRailLeft, !layout.isTablet && styles.wardrobeCategoryRailLeftPhone]}>
                   {wardrobeLeftCategoryTabs.map(renderWardrobeCategoryButton)}
@@ -7676,7 +7744,7 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
               <View key={slot.key} style={styles.slotOptions}>
                 <Text style={styles.formLabel}>{slot.label}</Text>
                 {options.length ? (
-                  <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.suggestionRow}>
+                  <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.suggestionRow}>
                     {options.map((item) => {
                       const active = comboSlots[slot.key] === item.id;
                       return (
@@ -7686,7 +7754,7 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
                         </TouchableOpacity>
                       );
                     })}
-                  </ScrollView>
+                  </PagerAwareHorizontalScrollView>
                 ) : <Text style={styles.muted}>Add a {slot.helper.toLowerCase()} item to fill this slot.</Text>}
                 {comboSlots[slot.key] ? <AppButton label="Clear Slot" icon="close-circle-outline" variant="secondary" onPress={() => setSlotItem(slot.key, '')} /> : null}
               </View>
@@ -7758,14 +7826,14 @@ function ClosetScreen({ user, setUser, setToken, token, onNavigate, onBack, init
             </TouchableOpacity>
           </View>
           {suggestions.length ? (
-            <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.suggestionRow}>
+            <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.suggestionRow}>
               {suggestions.map((suggestion) => (
                 <TouchableOpacity key={suggestion.key || suggestion.title} style={styles.suggestionCard} onPress={() => applySuggestion(suggestion)}>
                   <Text style={styles.suggestionTitle}>{suggestion.title}</Text>
                   <Text style={styles.suggestionCopy} numberOfLines={2}>{suggestion.reason}</Text>
                 </TouchableOpacity>
               ))}
-            </ScrollView>
+            </PagerAwareHorizontalScrollView>
           ) : null}
         </View> : null}
 
@@ -8002,7 +8070,7 @@ function CustomTryOnScreen({ user, setUser, setToken, token, onNavigate, onBack,
     ? fittedTryOnPhotoCardWidth(currentGarmentImageSize, customInputHeight, uploadRowWidth, layout.isTablet ? 18 : 10)
     : null;
   const fittedPhotoCardStyle = fittedPhotoCardWidth ? { flex: 0, width: fittedPhotoCardWidth } : null;
-  const customResultHeight = hasGenerated
+  const customResultHeight = hasGenerated || loading
     ? layout.isTablet
       ? clamp(Math.round(height * 0.45), 440, 600)
       : compactCustomTryOn ? 300 : 388
@@ -8182,11 +8250,7 @@ function CustomTryOnScreen({ user, setUser, setToken, token, onNavigate, onBack,
                 fallbackText="Result unavailable. Generate again."
               />
             ) : null}
-            {loading ? (
-              <View style={[styles.customResultState, hasGenerated && styles.customResultStateOverlay]}>
-                <TryOnLoading text={hasGenerated ? 'Regenerating' : 'Generating'} large />
-              </View>
-            ) : !hasGenerated ? (
+            {!loading && !hasGenerated ? (
               <View style={styles.customResultState}>
                 <View style={styles.customResultIcon}>
                   <Ionicons name="sparkles-outline" size={22} color="#9b5658" />
@@ -8194,6 +8258,7 @@ function CustomTryOnScreen({ user, setUser, setToken, token, onNavigate, onBack,
                 <Text style={styles.customResultPlaceholder} {...customTextProps}>Ready when you are</Text>
               </View>
             ) : null}
+            <TryOnLoading active={loading} failed={Boolean(!loading && message && message !== 'Custom try-on ready.')} resultKey={tryOnMediaVersion(result)} text="Generating try-on" />
           </Pressable>
         </View>
 
@@ -8660,7 +8725,7 @@ function StyleBotScreen({
                 <View style={[styles.aiMessageBubble, userBubble ? styles.aiMessageBubbleUser : styles.aiMessageBubbleAssistant, introBubble && styles.aiMessageBubbleIntro, message.error && styles.aiMessageBubbleError]}>
                   {message.loading ? <ActivityIndicator size="small" color="#9b5658" /> : null}
                   {message.error ? <Ionicons name="alert-circle-outline" size={18} color="#7b6258" style={styles.aiMessageErrorIcon} /> : null}
-                  <Text style={[styles.aiMessageText, introBubble && styles.aiMessageTextIntro, introBubble && isTabletLayout && styles.aiMessageTextIntroTablet, userBubble && styles.aiMessageTextUser, message.error && styles.aiMessageTextError]}>{introBubble ? aiStudioWelcomeText(user) : userBubble ? message.text : stylistResponseText(message.text)}</Text>
+                  <Text style={[styles.aiMessageText, introBubble && styles.aiMessageTextIntro, introBubble && isTabletLayout && styles.aiMessageTextIntroTablet, userBubble && styles.aiMessageTextUser, message.error && styles.aiMessageTextError]}>{introBubble ? aiStudioWelcomeText(user) : userBubble ? message.text : message.error ? userFacingError(message.text) : stylistResponseText(message.text)}</Text>
                 </View>
                 {!userBubble && !introBubble && !message.loading && !message.error && message.reportableContent ? <ReportContentAction content={message.reportableContent} /> : null}
                 {message.error && message.retryPrompt ? (
@@ -8684,7 +8749,7 @@ function StyleBotScreen({
                 ) : null}
                 {message.products?.some((product) => !isOnlineAiStudioProduct(product)) ? (
                   <View>
-                    <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.aiSuggestionProductsTrack}>
+                    <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.aiSuggestionProductsTrack}>
                       {message.products.filter((product) => !isOnlineAiStudioProduct(product)).map((product) => {
                         const key = chatTryOnStateKey(message.id, product);
                         const tryOnEnabled = !product.searchLink
@@ -8709,7 +8774,7 @@ function StyleBotScreen({
                           />
                         );
                       })}
-                    </ScrollView>
+                    </PagerAwareHorizontalScrollView>
                     {message.products.some((product) => {
                       const key = chatTryOnStateKey(message.id, product);
                       return !isOnlineAiStudioProduct(product) && Boolean(chatTryOns[key]?.imageUrl);
@@ -8719,9 +8784,8 @@ function StyleBotScreen({
                 {message.outfits?.length ? (
                   <View style={styles.aiOutfitList}>
                     {message.outfits.map((outfit) => <View key={outfit.id}>
-                      <AiStudioOutfitCard outfit={outfit} onSelect={()=>submit(`Select ${outfit.title}`,{action:{type:'select_outfit',outfitId:outfit.id}})} onCompare={message.outfits.length>1?()=>submit('Compare the first two outfits'):null} />
-                      {chatTryOnLoading[`outfit:${message.id}:${outfit.id}`] ? <Text accessibilityRole="text">Preparing selected wardrobe preview…</Text> : null}
-                      {chatTryOnErrors[`outfit:${message.id}:${outfit.id}`] ? <Text accessibilityRole="alert" style={styles.errorText}>{chatTryOnErrors[`outfit:${message.id}:${outfit.id}`]}</Text> : null}
+                      <AiStudioOutfitCard outfit={outfit} generating={Boolean(chatTryOnLoading[`outfit:${message.id}:${outfit.id}`])} onSelect={()=>submit(`Select ${outfit.title}`,{action:{type:'select_outfit',outfitId:outfit.id}})} onCompare={message.outfits.length>1?()=>submit('Compare the first two outfits'):null} />
+                      {chatTryOnErrors[`outfit:${message.id}:${outfit.id}`] ? <Text accessibilityRole="alert" style={styles.errorText}>{userFacingError(chatTryOnErrors[`outfit:${message.id}:${outfit.id}`])}</Text> : null}
                     </View>)}
                   </View>
                 ) : null}
@@ -8770,14 +8834,14 @@ function StyleBotScreen({
                 ))}
               </View>
             ) : (
-              <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.aiStarterGrid}>
+              <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.aiStarterGrid}>
                 {aiStudioStarterPrompts.map((starter) => (
                   <TouchableOpacity accessibilityRole="button" accessibilityLabel={`Ask your stylist about ${starter.title}`} key={starter.prompt} style={styles.aiStarterCard} activeOpacity={0.76} disabled={busy} onPress={() => submit(starter.prompt)}>
                     <Text style={styles.aiStarterCardTitle} numberOfLines={1}>{starter.title}</Text>
                     <Ionicons name="arrow-up-outline" size={14} color="#625b57" style={styles.aiStarterArrow} />
                   </TouchableOpacity>
                 ))}
-              </ScrollView>
+              </PagerAwareHorizontalScrollView>
             )}
           </View>
         ) : null}
@@ -9149,7 +9213,7 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
         isConsumable: isStoreKitConsumableProductId(purchase?.productId)
       });
     } catch (error) {
-      updateState({ error: `Apple verified the purchase, but finishing it failed: ${error.message}` });
+      updateState({ error: 'We could not finish confirming your purchase. Check your purchase history before trying again.' });
     }
   }, [updateState]);
 
@@ -9160,7 +9224,7 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
       updateState({
         loading: false,
         available: false,
-        unavailableReason: 'StoreKit is unavailable in this build.'
+        unavailableReason: 'Purchases are temporarily unavailable. Please try again later.'
       });
       return;
     }
@@ -9182,13 +9246,13 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
         creditProducts,
         creditProductsById,
         activeSubscriptions: Array.isArray(activeSubscriptions) ? activeSubscriptions : [],
-        unavailableReason: !subscriptionProduct && !creditProducts.length ? 'App Store products are not available for this Apple ID/build yet.' : ''
+        unavailableReason: !subscriptionProduct && !creditProducts.length ? 'These purchases are currently unavailable. Please try again later.' : ''
       });
     } catch (error) {
       updateState({
         loading: false,
         connected: false,
-        error: error.message || 'Could not load App Store products.',
+        error: userFacingError(error, 'Could not load App Store products.'),
         unavailableReason: 'App Store products could not be loaded.'
       });
     }
@@ -9238,7 +9302,7 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
     } catch (error) {
       updateState({
         syncing: false,
-        error: error.message || 'Could not sync App Store status.'
+        error: userFacingError(error, 'Could not sync App Store status.')
       });
     }
   }, [enabled, finishStoreKitTransaction, updateState, updateUserFromStoreKit, userRef]);
@@ -9286,7 +9350,7 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
       updateState({
         verifying: false,
         purchasingProductId: '',
-        error: error.message || 'Apple purchase verification failed.'
+        error: userFacingError(error, 'Apple purchase verification failed.')
       });
       return false;
     } finally {
@@ -9302,7 +9366,7 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
       updateState({
         available: false,
         loading: false,
-        unavailableReason: 'StoreKit is unavailable in this build. Create a development or App Store build with expo-iap.'
+        unavailableReason: 'Purchases are temporarily unavailable. Please try again later.'
       });
       return undefined;
     }
@@ -9320,13 +9384,13 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
         purchasePending: false,
         purchasingProductId: '',
         statusMessage: isStoreKitCancel(error) ? 'Purchase cancelled.' : '',
-        error: isStoreKitCancel(error) ? '' : error.message || 'Apple purchase failed.'
+        error: isStoreKitCancel(error) ? '' : userFacingError(error, 'Apple purchase failed.')
       });
       });
     } catch {
       purchaseSubscription?.remove?.();
       iapRef.current = null;
-      updateState({ available: false, loading: false, unavailableReason: 'StoreKit is unavailable in this build.' });
+      updateState({ available: false, loading: false, unavailableReason: 'Purchases are temporarily unavailable. Please try again later.' });
       return undefined;
     }
 
@@ -9342,7 +9406,7 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
           available: false,
           loading: false,
           connected: false,
-          error: error.message || 'Could not connect to the App Store.',
+          error: userFacingError(error, 'Could not connect to the App Store.'),
           unavailableReason: 'Could not connect to the App Store.'
         });
       });
@@ -9409,7 +9473,7 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
         purchasePending: false,
         purchasingProductId: '',
         statusMessage: isStoreKitCancel(error) ? 'Purchase cancelled.' : '',
-        error: isStoreKitCancel(error) ? '' : error.message || 'Could not start App Store purchase.'
+        error: isStoreKitCancel(error) ? '' : userFacingError(error, 'Could not start App Store purchase.')
       });
     }
   }, [enabled, onRequireAuthRef, state.connected, state.creditProductsById, state.subscriptionProduct, updateState, userRef]);
@@ -9430,7 +9494,7 @@ function useAppleStoreKitPayments({ enabled, user, setUser, onRequireAuth }) {
       if (typeof iap?.deepLinkToSubscriptions === 'function') await iap.deepLinkToSubscriptions();
       else await Linking.openURL('https://apps.apple.com/account/subscriptions');
     } catch (error) {
-      updateState({ error: error.message || 'Could not open App Store subscription settings.' });
+      updateState({ error: userFacingError(error, 'Could not open App Store subscription settings.') });
     }
   }, [updateState]);
 
@@ -9671,7 +9735,7 @@ function TokensScreen({ user, setUser, token, onNavigate, onBack, onRequireAuth 
         setMessage('Payment is still pending. Return here again in a moment to refresh.');
       }
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       verifyingOrderRef.current = '';
     }
@@ -9737,7 +9801,7 @@ function TokensScreen({ user, setUser, token, onNavigate, onBack, onRequireAuth 
         });
         if (verified.user) setUser(verified.user);
         setPendingOrderId('');
-        setMessage(verified.message || 'Payment verified. Credits credited.');
+        setMessage('Payment verified. Credits credited.');
         return;
       }
       if (paymentUrl) {
@@ -9749,7 +9813,7 @@ function TokensScreen({ user, setUser, token, onNavigate, onBack, onRequireAuth 
         setMessage('Razorpay did not return checkout details. Please try again.');
       }
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       setCheckoutLoading(false);
     }
@@ -9773,7 +9837,7 @@ function TokensScreen({ user, setUser, token, onNavigate, onBack, onRequireAuth 
               if (data.user) setUser(data.user);
               setMessage('Monthly billing has been cancelled.');
             } catch (error) {
-              setMessage(error.message);
+              setMessage(userFacingError(error));
             } finally {
               setCancelLoading(false);
             }
@@ -10111,7 +10175,7 @@ function WishlistScreen({ onNavigate, onBack, token, wishlistProducts = [], wish
           <Text style={styles.wishlistTitle}>My Wishlist</Text>
           <Text style={styles.wishlistSubtitle}>Pieces you've saved, all in one place.</Text>
           {wishlistReady && !wishlistLoadError ? <Text style={styles.wishlistCount}>{wishlistProducts.length} saved {wishlistProducts.length === 1 ? 'piece' : 'pieces'}</Text> : null}
-        {wishlistReady && !wishlistLoadError && wishlistProducts.length ? <><ScrollView {...horizontalScrollProps} contentContainerStyle={styles.wishlistTabs}>
+        {wishlistReady && !wishlistLoadError && wishlistProducts.length ? <><PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.wishlistTabs}>
           {availableFilterTabs.map((tab) => (
             <TouchableOpacity
               key={tab.key}
@@ -10124,7 +10188,7 @@ function WishlistScreen({ onNavigate, onBack, token, wishlistProducts = [], wish
               <Text style={[styles.wishlistTabText, visibleFilter === tab.key && styles.wishlistTabTextActive]}>{tab.label}</Text>
             </TouchableOpacity>
           ))}
-        </ScrollView>
+        </PagerAwareHorizontalScrollView>
 
         <View style={styles.wishlistSortRow}>
           <Text style={styles.wishlistSortText}>Sort: <Text style={styles.wishlistSortStrong}>{wishlistSortHeading}</Text></Text>
@@ -10212,7 +10276,7 @@ function WishlistScreen({ onNavigate, onBack, token, wishlistProducts = [], wish
         </View>
 
         <Text style={styles.wishlistSectionTitle}>You May Also Like</Text>
-        <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.wishlistRecommendedTrack}>
+        <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.wishlistRecommendedTrack}>
           {recommended.loading ? (
             Array.from({ length: 4 }).map((_, index) => (
               <View key={`wishlist-recommended-skeleton-${index}`} style={styles.wishlistRecommendedCard}>
@@ -10235,7 +10299,7 @@ function WishlistScreen({ onNavigate, onBack, token, wishlistProducts = [], wish
             </TouchableOpacity>
             );
           })}
-        </ScrollView>
+        </PagerAwareHorizontalScrollView>
         </View>
       </ScrollView>
       </View>
@@ -10278,7 +10342,7 @@ function CollectionsScreen({ onNavigate, onBack, user, collections = [], wishlis
       </View>
 
       {collections.length ? (
-        <ScrollView {...horizontalScrollProps} contentContainerStyle={styles.collectionCardsTrack}>
+        <PagerAwareHorizontalScrollView {...horizontalScrollProps} contentContainerStyle={styles.collectionCardsTrack}>
           {collections.map((collection) => {
             const products = collectionProducts(collection, wishlistProducts);
             const selected = collection.id === selectedCollection?.id;
@@ -10299,7 +10363,7 @@ function CollectionsScreen({ onNavigate, onBack, user, collections = [], wishlis
               </TouchableOpacity>
             );
           })}
-        </ScrollView>
+        </PagerAwareHorizontalScrollView>
       ) : (
         <View style={styles.collectionsEmptyWrap}>
           <EmptyStateCard
@@ -10398,10 +10462,10 @@ function CheckoutScreen({ productId, user, onNavigate, onBack }) {
       if (!active) return;
       setProductState(productResult.status === 'fulfilled'
         ? { loading: false, product: productResult.value?.product && !isMarketplaceProduct(productResult.value.product) ? normalizeProduct(productResult.value.product) : null, error: '' }
-        : { loading: false, product: null, error: productResult.reason?.message || 'Could not load product.' });
+        : { loading: false, product: null, error: userFacingError(productResult.reason, 'Could not load product.') });
       setConfig(configResult.status === 'fulfilled'
         ? { loading: false, enabled: configResult.value?.demoEcommerceMode === true, error: '' }
-        : { loading: false, enabled: false, error: configResult.reason?.message || 'Could not check checkout availability.' });
+        : { loading: false, enabled: false, error: userFacingError(configResult.reason, 'Could not check checkout availability.') });
     });
     return () => { active = false; };
   }, [productId]);
@@ -10417,7 +10481,7 @@ function CheckoutScreen({ productId, user, onNavigate, onBack }) {
       setPinServiceable(Boolean(pin?.serviceable));
       setPinStatus(pin?.serviceable ? `Delivering to ${pin.city || pin.district || pin.state}.` : 'This pincode is not serviceable yet.');
       if (pin?.serviceable) setForm((current) => ({ ...current, city: current.city || pin.city || '', state: current.state || pin.state || '' }));
-    }).catch((requestError) => { if (active) setPinStatus(requestError.message || 'Could not check pincode.'); });
+    }).catch((requestError) => { if (active) setPinStatus(userFacingError(requestError, 'Could not check pincode.')); });
     return () => { active = false; };
   }, [form.pincode]);
 
@@ -10446,7 +10510,7 @@ function CheckoutScreen({ productId, user, onNavigate, onBack }) {
       const order = payment?.order;
       if (order?.paymentStatus !== 'paid') throw new Error('Order confirmation is pending. Check My Orders before trying again.');
       setCompletedOrder(order);
-    } catch (requestError) { setError(requestError.message || 'Could not confirm order.'); }
+    } catch (requestError) { setError(userFacingError(requestError, 'Could not confirm order.')); }
     finally { setSubmitting(false); }
   };
 
@@ -10457,7 +10521,7 @@ function CheckoutScreen({ productId, user, onNavigate, onBack }) {
       <Text style={styles.checkoutTitle}>Checkout</Text>
       <Text style={styles.checkoutSubtext}>For order and delivery updates</Text>
       {productState.loading || config.loading ? <ActivityIndicator style={styles.checkoutLoader} color="#a75d5c" /> : null}
-      {productState.error || config.error ? <Text style={styles.errorText}>{productState.error || config.error}</Text> : null}
+      {productState.error || config.error ? <Text style={styles.errorText}>{userFacingError(productState.error || config.error)}</Text> : null}
       {product && !config.enabled && !config.loading ? <View style={styles.checkoutNotice}><Text style={styles.checkoutNoticeText}>Product checkout is not enabled right now. You can save this item and return when ordering is available.</Text></View> : null}
       <View style={[styles.checkoutColumns, layout.isTablet && styles.checkoutColumnsTablet]}>
       {product || completedOrder ? <View style={styles.checkoutFormColumn}>
@@ -10479,7 +10543,7 @@ function CheckoutScreen({ productId, user, onNavigate, onBack }) {
         {pinStatus ? <Text style={[styles.checkoutPinStatus, !pinServiceable && styles.errorText]}>{pinStatus}</Text> : null}
         <View style={styles.checkoutDivider} /><Text style={styles.checkoutSectionTitle}>Payment</Text><Text style={styles.checkoutSubtext}>Order confirmation</Text>
         <View style={styles.checkoutPaymentOption}><Ionicons name="radio-button-on" size={19} color="#a75d5c" /><View><Text style={styles.checkoutPaymentTitle}>Confirm order</Text><Text style={styles.checkoutPaymentDescription}>Review your order details before confirming.</Text></View></View>
-        {error ? <Text style={styles.errorText}>{error}</Text> : null}
+        {error ? <Text style={styles.errorText}>{userFacingError(error)}</Text> : null}
         <TouchableOpacity accessibilityRole="button" accessibilityState={{ disabled: submitting || !canOrder }} style={[styles.checkoutConfirmButton, (submitting || !canOrder) && styles.disabledButton]} disabled={submitting || !canOrder} onPress={confirmOrder}><Text style={styles.checkoutConfirmText}>{submitting ? 'Confirming order…' : canOrder ? 'Confirm order' : 'Checkout unavailable'}</Text></TouchableOpacity>
       </> : null}
       {completedOrder ? <View style={styles.checkoutSuccess}><Ionicons name="checkmark-circle" size={32} color="#29855b" /><Text style={styles.checkoutSectionTitle}>Order confirmed</Text><Text style={styles.checkoutSubtext}>Order #{String(completedOrder.id).slice(-8)} has been confirmed.</Text><TouchableOpacity onPress={() => onNavigate('orders')}><Text style={styles.checkoutOrdersLink}>View My Orders →</Text></TouchableOpacity></View> : null}
@@ -10505,7 +10569,7 @@ function OrdersScreen({ onNavigate, onBack, token, user }) {
     api('/orders', { noCache: true }).then((data) => {
       if (active) setOrderState({ loading: false, orders: data.orders || [], error: '' });
     }).catch((error) => {
-      if (active) setOrderState({ loading: false, orders: [], error: error.message || 'Could not load orders.' });
+      if (active) setOrderState({ loading: false, orders: [], error: userFacingError(error, 'Could not load orders.') });
     });
     return () => { active = false; };
   }, [token]);
@@ -10517,7 +10581,7 @@ function OrdersScreen({ onNavigate, onBack, token, user }) {
       <PageBackRow onBack={onBack} />
       <View style={styles.ordersBody}>
         <Text style={styles.wishlistTitle}>My Orders</Text>
-        {orderState.loading ? <ActivityIndicator color="#9b5658" /> : orderState.error ? <Text style={styles.errorText}>{orderState.error}</Text> : orderState.orders.length ? <View style={styles.checkoutOrderList}>{orderState.orders.map((order) => <View key={order.id} style={styles.checkoutOrderCard}><Text style={styles.checkoutItemName}>Order #{String(order.id).slice(-8)}</Text><Text style={styles.checkoutItemMeta}>{order.items?.map((item) => item.name).join(', ')}</Text><Text style={styles.checkoutItemMeta}>Order · {order.fulfillmentStatus || order.paymentStatus}</Text><Text style={styles.checkoutItemPrice}>{formatMoney(order.total, order.currency)}</Text></View>)}</View> : <EmptyStateCard
+        {orderState.loading ? <ActivityIndicator color="#9b5658" /> : orderState.error ? <Text style={styles.errorText}>{userFacingError(orderState.error)}</Text> : orderState.orders.length ? <View style={styles.checkoutOrderList}>{orderState.orders.map((order) => <View key={order.id} style={styles.checkoutOrderCard}><Text style={styles.checkoutItemName}>Order #{String(order.id).slice(-8)}</Text><Text style={styles.checkoutItemMeta}>{order.items?.map((item) => item.name).join(', ')}</Text><Text style={styles.checkoutItemMeta}>Order · {order.fulfillmentStatus || order.paymentStatus}</Text><Text style={styles.checkoutItemPrice}>{formatMoney(order.total, order.currency)}</Text></View>)}</View> : <EmptyStateCard
           icon="receipt-outline"
           title="No orders yet"
           text="Your confirmed orders will show up here."
@@ -10824,7 +10888,7 @@ function ProfileScreen({ user, setUser, setToken, token, onNavigate, onBack, onL
           ? 'Profile photo updated. Your AI try-on portrait is ready.'
           : 'Photo saved. AI portrait generation has not started. Please try again later.');
     } catch (error) {
-      setMessage(error.message);
+      setMessage(userFacingError(error));
     } finally {
       profilePhotoUploadRef.current = false;
       setLoading(false);
@@ -10866,7 +10930,7 @@ function ProfileScreen({ user, setUser, setToken, token, onNavigate, onBack, onL
       setEditMessage('');
       setMessage('Profile updated.');
     } catch (error) {
-      setEditMessage(error.message);
+      setEditMessage(userFacingError(error));
     } finally {
       setProfileSaving(false);
     }
@@ -10914,9 +10978,9 @@ function ProfileScreen({ user, setUser, setToken, token, onNavigate, onBack, onL
       setPasswordOtp('');
       setPasswordResetToken('');
       setPasswordStage('otp');
-      setPasswordMessage(data.message ? `${data.message}. Enter the code from SMS.` : 'OTP sent. Enter the code from SMS.');
+      setPasswordMessage('OTP sent. Enter the code from SMS.');
     } catch (error) {
-      setPasswordMessage(error.message);
+      setPasswordMessage(userFacingError(error));
     } finally {
       setPasswordLoading(false);
     }
@@ -10942,7 +11006,7 @@ function ProfileScreen({ user, setUser, setToken, token, onNavigate, onBack, onL
       setPasswordStage('password');
       setPasswordMessage('');
     } catch (error) {
-      setPasswordMessage(error.message);
+      setPasswordMessage(userFacingError(error));
     } finally {
       setPasswordLoading(false);
     }
@@ -10982,7 +11046,7 @@ function ProfileScreen({ user, setUser, setToken, token, onNavigate, onBack, onL
       resetPasswordSheet();
       setMessage('Password updated.');
     } catch (error) {
-      setPasswordMessage(error.message);
+      setPasswordMessage(userFacingError(error));
     } finally {
       setPasswordLoading(false);
     }
@@ -11054,7 +11118,7 @@ function ProfileScreen({ user, setUser, setToken, token, onNavigate, onBack, onL
     } catch (error) {
       setDeleteMessage(error?.code === 'timeout' || /timed out|network|connection/i.test(error?.message || '')
         ? 'We could not confirm deletion because the connection was interrupted. Check your account status before trying again.'
-        : error.message || 'We could not confirm account deletion. Please contact support.');
+        : userFacingError(error, 'We could not confirm account deletion. Please contact support.'));
     } finally {
       deletionRequestRef.current = false;
       setAccountDeleting(false);
@@ -11146,7 +11210,7 @@ function ProfileScreen({ user, setUser, setToken, token, onNavigate, onBack, onL
               </TouchableOpacity>
             ) : null}
           </View>
-          {creditHistory.error ? <Text style={[styles.profileCreditEmptyText, styles.errorText]}>{creditHistory.error}</Text> : null}
+          {creditHistory.error ? <Text style={[styles.profileCreditEmptyText, styles.errorText]}>{userFacingError(creditHistory.error)}</Text> : null}
           {creditHistory.loading ? <CreditHistorySkeleton /> : null}
           {!creditHistory.loading && !creditHistory.error && visibleCreditEvents.length ? visibleCreditEvents.map((event) => (
             <View key={event.id} style={styles.profileCreditHistoryRow}>
@@ -11718,14 +11782,6 @@ function InfoCard({ title, text }) {
   );
 }
 
-function TryOnLoading({ text = 'Generating', large }) {
-  return (
-    <View pointerEvents="none" style={[styles.tryOnLoading, large && styles.tryOnLoadingLarge]}>
-      <ActivityIndicator size="small" color="#ffffff" />
-      <Text style={styles.tryOnLoadingText}>{text}</Text>
-    </View>
-  );
-}
 
 function WishlistDoneButton({ saved, onPress, compact }) {
   const handlePress = (event) => {
@@ -12195,13 +12251,23 @@ function RouteTransition({ direction, width, height, origin, reduceMotion, swipe
   );
 }
 
-const LOOKMEFY_ROOT_TAB_ORDER = ['home', 'shop', 'tryon', 'closet', 'stylebot'];
+const IOS_SYSTEM_TAB_ITEMS = Object.freeze([
+  { route: 'home', title: 'Home', symbol: 'house.fill' },
+  { route: 'shop', title: 'Courses', symbol: 'safari.fill' },
+  { route: 'search', title: 'Search', symbol: 'magnifyingglass' },
+  { route: 'stylebot', title: 'Nex AI', symbol: 'sparkles' },
+  { route: 'closet', title: 'Downloads', symbol: 'arrow.down.to.line' }
+]);
+const LOOKMEFY_ROOT_TAB_ORDER = NativeLiquidTabBarAvailable
+  ? ['home', 'shop', 'search', 'stylebot', 'closet']
+  : ['home', 'shop', 'tryon', 'closet', 'stylebot'];
 const LOOKMEFY_ROOT_TAB_LABELS = {
   home: 'Home',
-  shop: 'Categories',
+  shop: NativeLiquidTabBarAvailable ? 'Courses' : 'Categories',
+  search: 'Search',
   tryon: 'Try-On',
-  closet: 'Wardrobe',
-  stylebot: 'AI Stylist'
+  closet: NativeLiquidTabBarAvailable ? 'Downloads' : 'Wardrobe',
+  stylebot: NativeLiquidTabBarAvailable ? 'Nex AI' : 'AI Stylist'
 };
 
 const RootPagerRenderedPage = memo(function RootPagerRenderedPage({ tab, isActive, renderTab }) {
@@ -12461,7 +12527,7 @@ function NativeRootTabs({ activeTab, onNavigate, renderTab, tabProgress, tabPosi
 
   if (!AnimatedNativePagerView) return null;
   return (
-    <View style={styles.androidNativePagerFrame}>
+    <RootPagerGestureBoundary style={styles.androidNativePagerFrame}>
       <AnimatedNativePagerView
         ref={pagerRef}
         style={styles.androidNativePager}
@@ -12492,18 +12558,21 @@ function NativeRootTabs({ activeTab, onNavigate, renderTab, tabProgress, tabPosi
           );
         })}
       </AnimatedNativePagerView>
-    </View>
+    </RootPagerGestureBoundary>
   );
 }
 
 function SwipeableRootTabs(props) {
-  if (AnimatedNativePagerView) {
-    return <NativeRootTabs {...props} />;
-  }
-  return <LegacySwipeableRootTabs {...props} />;
+  const ownership = useMemo(createPagerSwipeOwnership, []);
+  return (
+    <PagerSwipeOwnershipContext.Provider value={ownership}>
+      {AnimatedNativePagerView ? <NativeRootTabs {...props} /> : <LegacySwipeableRootTabs {...props} />}
+    </PagerSwipeOwnershipContext.Provider>
+  );
 }
 
 function LegacySwipeableRootTabs({ activeTab, onNavigate, renderTab, tabProgress, entryDirection = 'replace', entryOrigin, reduceMotion = false }) {
+  const swipeOwnership = useContext(PagerSwipeOwnershipContext);
   const { width, height: windowHeight } = useWindowDimensions();
   const androidPager = Platform.OS === 'android';
   const pageGap = androidPager ? 0 : 10;
@@ -12901,8 +12970,15 @@ function LegacySwipeableRootTabs({ activeTab, onNavigate, renderTab, tabProgress
   }, [activeIndex, androidPager, directJumpProgress, entryProgress, pageChrome, pageStride, reduceMotion, retainNeighborhood, returnToActive, tabProgress, trackX]);
 
   const panResponder = useMemo(() => PanResponder.create({
+    onStartShouldSetPanResponderCapture: (event) => {
+      // Capture runs before the nested carousel's touchStart. Reset only for
+      // a fresh sequence; the carousel then owns all subsequent move events.
+      swipeOwnership?.beginTouch(event.nativeEvent.touches?.length ?? 1);
+      return false;
+    },
     onStartShouldSetPanResponder: () => false,
     onMoveShouldSetPanResponderCapture: (_event, gesture) => {
+      if (swipeOwnership?.canSwipePage() === false || gesture.numberActiveTouches > 1) return false;
       const horizontalDistance = Math.abs(gesture.dx);
       const verticalDistance = Math.abs(gesture.dy);
       const direction = gesture.dx < 0 ? 1 : -1;
@@ -12977,7 +13053,7 @@ function LegacySwipeableRootTabs({ activeTab, onNavigate, renderTab, tabProgress
     onPanResponderTerminate: () => returnToActive(0.25),
     onPanResponderTerminationRequest: () => false,
     onShouldBlockNativeResponder: () => false
-  }), [activeIndex, androidPager, directJumpProgress, entryProgress, navigateByDirection, pageChrome, pageStride, returnToActive, tabProgress, trackX, width]);
+  }), [activeIndex, androidPager, directJumpProgress, entryProgress, navigateByDirection, pageChrome, pageStride, returnToActive, swipeOwnership, tabProgress, trackX, width]);
 
   const renderStartIndex = previousActiveIndexRef.current;
   const firstRenderIndex = Math.min(renderStartIndex, activeIndex);
@@ -13632,6 +13708,8 @@ function LookmefyApp() {
         return <HomeScreen onNavigate={guardedNavigate} user={user} token={token} onAddToWishlist={addToWishlist} wishlistIds={wishlistIds} registerTourTarget={activeTourTarget} tourFocusRequest={activeTourFocus} initialScrollY={initialScrollY} onScrollPositionChange={onScrollPositionChange} hideHeader />;
       case 'shop':
         return <ShopScreen initial={{}} user={user} setUser={setUser} token={token} onNavigate={guardedNavigate} onOpenFromPress={openRouteFromPress} onBack={null} onRequireAuth={requestAuth} onAuthExpired={requireFreshLogin} onAddToWishlist={addToWishlist} wishlistIds={wishlistIds} initialScrollY={initialScrollY} onScrollPositionChange={onScrollPositionChange} hideHeader />;
+      case 'search':
+        return <SearchScreen initial={{}} user={user} token={token} onNavigate={guardedNavigate} onBack={null} onAddToWishlist={addToWishlist} wishlistIds={wishlistIds} />;
       case 'tryon':
         return <CustomTryOnScreen initial={{}} user={user} setUser={setUser} setToken={setToken} token={token} onNavigate={guardedNavigate} onBack={null} refreshUser={refreshUser} />;
       case 'closet':
@@ -13746,14 +13824,22 @@ function LookmefyApp() {
     LOOKMEFY_ROOT_TAB_ORDER.includes(route?.name)
     && Object.keys(route?.params || {}).length === 0
   ));
-  const bottomNavRoute = rootTabRoute ? currentRoute : (sourceRootRoute || currentRoute);
+  const bottomNavRoute = rootTabRoute || (searchRoute && NativeLiquidTabBarAvailable)
+    ? currentRoute
+    : (sourceRootRoute || currentRoute);
   const retainedRootRoute = rootTabRoute ? currentRoute : sourceRootRoute;
   const iPhoneSwipeBackEnabled = Platform.OS === 'ios'
     && Platform.isPad !== true
     && !authOnlyRoute
     && !rootTabRoute
     && (routeStack.length > 1 || currentRoute.name !== 'home');
-  const showBottomNav = !(authOnlyRoute || searchRoute || closetAddRoute || tokensRoute || checkoutRoute);
+  const showBottomNav = !(
+    authOnlyRoute
+    || closetAddRoute
+    || tokensRoute
+    || checkoutRoute
+    || (searchRoute && !NativeLiquidTabBarAvailable)
+  );
 
   return (
     <ResponsiveLayoutContext.Provider value={responsiveLayout}>
@@ -13838,39 +13924,48 @@ function LookmefyApp() {
         ) : null}
       </View>
       </PersistentAppHeaderContext.Provider>
-      {/* Preserve the tab labels across full-screen routes and keyboard transitions. */}
-      <View
-        pointerEvents={showBottomNav ? 'auto' : 'none'}
-        accessibilityElementsHidden={!showBottomNav}
-        importantForAccessibility={showBottomNav ? 'auto' : 'no-hide-descendants'}
-        style={[
-          styles.bottomNavFrame,
-          Platform.OS === 'android' && styles.bottomNavFrameAndroid,
-          {
-            display: showBottomNav ? 'flex' : 'none',
-            bottom: Platform.OS === 'ios' ? Math.max(insets.bottom - 10, 10) : Math.max(insets.bottom, 8),
-            paddingHorizontal: responsiveLayout.isTablet ? 18 : responsiveLayout.isNarrowPhone ? 6 : responsiveLayout.isWidePhone ? 16 : 10
-          }
-        ]}
-      >
-        <View style={[styles.bottomNavGlass, Platform.OS === 'android' && styles.bottomNavGlassAndroid]}>
-          <View pointerEvents="none" style={[styles.bottomNavGlassClip, styles.bottomNavGlassBackdropClip, Platform.OS === 'android' && styles.bottomNavGlassClipAndroid]}>
-            {Platform.OS === 'ios' ? (
-              <BlurView
-                pointerEvents="none"
-                intensity={78}
-                tint="systemUltraThinMaterialLight"
-                blurReductionFactor={2.5}
-                style={StyleSheet.absoluteFillObject}
-              />
-            ) : (
-              <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, styles.bottomNavAndroidBackdrop]} />
-            )}
-            <View pointerEvents="none" style={styles.bottomNavGlassTint} />
+      {NativeLiquidTabBarAvailable ? (
+        <NativeLiquidBottomNav
+          route={bottomNavRoute}
+          user={user}
+          visible={showBottomNav}
+          onNavigateRoot={navigateRootTab}
+        />
+      ) : (
+        /* Preserve the fallback labels across full-screen routes and keyboard transitions. */
+        <View
+          pointerEvents={showBottomNav ? 'auto' : 'none'}
+          accessibilityElementsHidden={!showBottomNav}
+          importantForAccessibility={showBottomNav ? 'auto' : 'no-hide-descendants'}
+          style={[
+            styles.bottomNavFrame,
+            Platform.OS === 'android' && styles.bottomNavFrameAndroid,
+            {
+              display: showBottomNav ? 'flex' : 'none',
+              bottom: Platform.OS === 'ios' ? Math.max(insets.bottom - 10, 10) : Math.max(insets.bottom, 8),
+              paddingHorizontal: responsiveLayout.isTablet ? 18 : responsiveLayout.isNarrowPhone ? 6 : responsiveLayout.isWidePhone ? 16 : 10
+            }
+          ]}
+        >
+          <View style={[styles.bottomNavGlass, Platform.OS === 'android' && styles.bottomNavGlassAndroid]}>
+            <View pointerEvents="none" style={[styles.bottomNavGlassClip, styles.bottomNavGlassBackdropClip, Platform.OS === 'android' && styles.bottomNavGlassClipAndroid]}>
+              {Platform.OS === 'ios' ? (
+                <BlurView
+                  pointerEvents="none"
+                  intensity={78}
+                  tint="systemUltraThinMaterialLight"
+                  blurReductionFactor={2.5}
+                  style={StyleSheet.absoluteFillObject}
+                />
+              ) : (
+                <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, styles.bottomNavAndroidBackdrop]} />
+              )}
+              <View pointerEvents="none" style={styles.bottomNavGlassTint} />
+            </View>
+            <BottomNav route={bottomNavRoute} onNavigate={navigateRootTab} tabProgress={rootTabRoute ? rootTabVisualProgress : rootTabProgress} pagerManaged={rootTabRoute} />
           </View>
-          <BottomNav route={bottomNavRoute} onNavigate={navigateRootTab} tabProgress={rootTabRoute ? rootTabVisualProgress : rootTabProgress} pagerManaged={rootTabRoute} />
         </View>
-      </View>
+      )}
       <AuthPromptModal
         visible={Boolean(authPrompt)}
         message={authPrompt?.message}
@@ -14532,6 +14627,11 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
   headerAvatarInitials: {
     fontSize: 12,
     lineHeight: 16
+  },
+  nativeLiquidTabHost: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 60,
+    backgroundColor: 'transparent'
   },
   bottomNavFrame: {
     position: 'absolute',
@@ -17667,6 +17767,7 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
     overflow: 'visible'
   },
   wardrobePreviewCard: {
+    position: 'relative',
     width: '100%',
     alignSelf: 'center',
     borderRadius: 0,
@@ -18839,7 +18940,8 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
   productImageWrap: {
     aspectRatio: productImageAspectRatio,
     backgroundColor: '#ffffff',
-    position: 'relative'
+    position: 'relative',
+    overflow: 'hidden'
   },
   productImage: {
     width: '100%',
@@ -19020,6 +19122,13 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
   errorText: {
     color: '#b91c1c',
     fontWeight: '700'
+  },
+  productGenerationError: {
+    marginHorizontal: 18,
+    marginTop: 12,
+    padding: 14,
+    borderRadius: 14,
+    backgroundColor: '#fff1f0'
   },
   muted: {
     color: '#64748b',
@@ -19756,6 +19865,7 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
     fontWeight: '700'
   },
   productHeroMedia: {
+    position: 'relative',
     marginHorizontal: 14,
     borderRadius: 16,
     overflow: 'hidden',
@@ -20841,6 +20951,7 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
   },
   aiOutfitCard: {
     borderRadius: 10,
+    overflow: 'hidden',
     borderWidth: 1,
     borderColor: '#ebe3df',
     backgroundColor: '#fffdfb',
@@ -20895,6 +21006,12 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
     backgroundColor: '#ffffff',
     overflow: 'hidden'
   },
+  aiOutfitItemMedia: {
+    position: 'relative',
+    overflow: 'hidden',
+    width: '100%',
+    height: 84
+  },
   aiOutfitItemImage: {
     width: '100%',
     height: 84,
@@ -20940,6 +21057,8 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
     borderColor: '#ebe3df'
   },
   conciergeSuggestionImageWrap: {
+    position: 'relative',
+    overflow: 'hidden',
     height: 190,
     backgroundColor: '#eee8e3'
   },
@@ -22722,6 +22841,8 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
     justifyContent: 'center'
   },
   customResultFrame: {
+    position: 'relative',
+    overflow: 'hidden',
     backgroundColor: '#f3eee8',
     alignItems: 'center',
     justifyContent: 'center'
@@ -22736,9 +22857,6 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
     justifyContent: 'center',
     gap: 10,
     paddingHorizontal: 20
-  },
-  customResultStateOverlay: {
-    backgroundColor: 'rgba(250, 248, 245, 0.82)'
   },
   customResultIcon: {
     width: 42,
@@ -26181,21 +26299,6 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
     width: '100%',
     height: '100%'
   },
-  previewGenerating: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    top: 0,
-    bottom: 0,
-    backgroundColor: 'rgba(17, 24, 39, 0.45)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8
-  },
-  previewGeneratingText: {
-    color: '#fff',
-    fontWeight: '700'
-  },
   lookbookRail: {
     gap: 8
   },
@@ -26866,73 +26969,6 @@ const styles = StyleSheet.create(nativeAppearanceStyles({
     ...typography.button,
     color: '#9b5658',
     fontSize: 14
-  },
-  tryOnLoading: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: 'rgba(17, 24, 39, 0.72)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 10,
-    paddingHorizontal: 22
-  },
-  tryOnLoadingLarge: {
-    position: 'absolute'
-  },
-  tryOnLoadingPill: {
-    minHeight: 34,
-    maxWidth: '84%',
-    borderRadius: 17,
-    borderWidth: 1,
-    borderColor: '#eaded9',
-    backgroundColor: 'rgba(255, 253, 251, 0.94)',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    shadowColor: '#2a211d',
-    shadowOpacity: 0.1,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
-    elevation: 3
-  },
-  tryOnLoadingPillLarge: {
-    minHeight: 38,
-    borderRadius: 19,
-    paddingHorizontal: 15
-  },
-  tryOnLoadingText: {
-    color: '#fff',
-    fontWeight: '700',
-    textAlign: 'center'
-  },
-  tryOnProgressMark: {
-    flexDirection: 'row',
-    gap: 6
-  },
-  tryOnProgressDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: '#ffffff'
-  },
-  tryOnProgressDotMuted: {
-    opacity: 0.48
-  },
-  tryOnProgressTrack: {
-    width: '58%',
-    maxWidth: 120,
-    height: 4,
-    borderRadius: 2,
-    overflow: 'hidden',
-    backgroundColor: 'rgba(255, 255, 255, 0.28)'
-  },
-  tryOnProgressFill: {
-    width: '62%',
-    height: '100%',
-    borderRadius: 2,
-    backgroundColor: '#ffffff'
   },
   tourOverlay: {
     flex: 1,

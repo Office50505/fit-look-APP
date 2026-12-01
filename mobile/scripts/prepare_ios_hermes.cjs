@@ -25,14 +25,17 @@ async function main() {
   const configuration = process.argv[2];
   if (!['Debug', 'Release'].includes(configuration)) throw new Error('Expected Debug or Release configuration');
   const pods = path.resolve(process.argv[3] || path.join(__dirname, '../ios/Pods'));
-  const version = require('../node_modules/react-native/package.json').version;
+  const podspec = JSON.parse(fs.readFileSync(path.join(pods, 'Local Podspecs/hermes-engine.podspec.json'), 'utf8'));
+  const version = podspec.version;
+  if (typeof version !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(version)) throw new Error('Invalid installed Hermes version');
   const archive = path.join(pods, 'hermes-engine-artifacts', `hermes-ios-${version}-${configuration.toLowerCase()}.tar.gz`);
-  const members = [
-    'destroot/Library/Frameworks/universal/hermes.xcframework/ios-arm64/hermes.framework/hermes',
-    'destroot/Library/Frameworks/universal/hermes.xcframework/ios-arm64_x86_64-simulator/hermes.framework/hermes',
-    'destroot/include/hermes/hermes.h',
-    'destroot/include/jsi/jsi.h'
-  ];
+  const entries = execFileSync('/usr/bin/tar', ['-tzf', archive], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
+    .split('\n').map(entry => entry.replace(/^\.\//, ''));
+  const binaries = entries.filter(entry => /\/ios-(?:arm64|arm64_x86_64-simulator)\/(hermes(?:vm)?)\.framework\/\1$/.test(entry));
+  if (binaries.length !== 2) throw new Error('Expected both device and simulator Hermes binaries');
+  const headers = entries.filter(entry => /^destroot\/include\/(?:hermes\/hermes\.h|jsi\/(?:jsi|hermes)\.h)$/.test(entry));
+  if (!headers.length) throw new Error('Hermes artifact is missing its public headers');
+  const members = [...binaries, ...headers];
   const expected = await Promise.all(members.map(member => digestMember(archive, member)));
   const matches = async () => {
     for (let n = 0; n < members.length; n++) {
@@ -42,7 +45,7 @@ async function main() {
     return true;
   };
   if (!await matches()) {
-    console.log(`Repairing mismatched Hermes files: React Native ${version}, ${configuration}`);
+    console.log(`Repairing mismatched Hermes files: Hermes ${version}, ${configuration}`);
     const destination = path.join(pods, 'hermes-engine');
     fs.mkdirSync(destination, { recursive: true });
     execFileSync('/usr/bin/tar', ['-xzf', archive, '-C', destination], { stdio: 'inherit' });

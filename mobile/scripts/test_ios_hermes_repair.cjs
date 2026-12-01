@@ -5,12 +5,15 @@ const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
-const version = require('../node_modules/react-native/package.json').version;
 const realPods = path.resolve(__dirname, '../ios/Pods');
+const podspec = JSON.parse(fs.readFileSync(path.join(realPods, 'Local Podspecs/hermes-engine.podspec.json'), 'utf8'));
+const version = podspec.version;
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'lookmefy-hermes-regression-'));
 try {
   fs.mkdirSync(path.join(fixture, 'hermes-engine-artifacts'));
   fs.mkdirSync(path.join(fixture, 'hermes-engine'));
+  fs.mkdirSync(path.join(fixture, 'Local Podspecs'));
+  fs.writeFileSync(path.join(fixture, 'Local Podspecs/hermes-engine.podspec.json'), JSON.stringify(podspec));
   const release = `hermes-ios-${version}-release.tar.gz`;
   fs.symlinkSync(path.join(realPods, 'hermes-engine-artifacts', release), path.join(fixture, 'hermes-engine-artifacts', release));
   execFileSync('/usr/bin/tar', ['-xzf', path.join(realPods, 'hermes-engine-artifacts', `hermes-ios-${version}-debug.tar.gz`), '-C', path.join(fixture, 'hermes-engine')]);
