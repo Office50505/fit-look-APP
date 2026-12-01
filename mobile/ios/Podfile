@@ -66,9 +66,16 @@ target 'FitLook' do
         if target.name == 'hermes-engine' && phase.shell_script.include?('replace_hermes_version.js') && !phase.shell_script.include?('prepare_ios_hermes.cjs')
           phase.shell_script = phase.shell_script.sub(
             '        "$NODE_BINARY" "$REACT_NATIVE_PATH/sdks/hermes-engine/utils/replace_hermes_version.js"',
-            "        \"$NODE_BINARY\" \"$PODS_ROOT/../../scripts/prepare_ios_hermes.cjs\" \"$CONFIG\" \"$PODS_ROOT\"\n        \"$NODE_BINARY\" \"$REACT_NATIVE_PATH/sdks/hermes-engine/utils/replace_hermes_version.js\""
+            "        \"$NODE_BINARY\" \"$PODS_ROOT/../../scripts/prepare_ios_hermes.cjs\" \"$CONFIG\" \"$PODS_ROOT\" || exit $?\n        \"$NODE_BINARY\" \"$REACT_NATIVE_PATH/sdks/hermes-engine/utils/replace_hermes_version.js\""
           )
         end
+
+        # Also upgrade previously patched phases: never let the following
+        # cache-marker check hide a failed binary verification.
+        phase.shell_script = phase.shell_script.gsub(
+          '"$PODS_ROOT/../../scripts/prepare_ios_hermes.cjs" "$CONFIG" "$PODS_ROOT"' + "\n",
+          '"$PODS_ROOT/../../scripts/prepare_ios_hermes.cjs" "$CONFIG" "$PODS_ROOT" || exit $?' + "\n"
+        ) if target.name == 'hermes-engine'
 
         phase.shell_script = phase.shell_script
           .gsub(
