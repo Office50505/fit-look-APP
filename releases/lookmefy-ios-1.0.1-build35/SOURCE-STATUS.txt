@@ -1,0 +1,25 @@
+Source repository: fit-look-APP
+HEAD: 19b4b6fba614a5ae9020c33392d2e00d8f53924d
+Built: 2026-11-21 IST
+
+The working tree was dirty before release preparation. Existing source changes
+belong to the user and are included in the build. Release preparation resolved
+conflict markers in App.js, AppDelegate.swift and Info.plist, aligned Expo scene
+delegation, refreshed CocoaPods for Expo 57 / React Native 0.86.3, and expanded
+the iOS verification helper for the hermesvm artifact layout.
+
+Post-build tracked modifications:
+ M mobile/App.js
+ M mobile/app.json
+ M mobile/ios/FitLook.xcodeproj/project.pbxproj
+ M mobile/ios/FitLook/AppDelegate.swift
+ M mobile/ios/FitLook/Info.plist
+ M mobile/ios/Podfile.lock
+ M mobile/scripts/verify_ios_release.py
+ M releases/RELEASE_HISTORY.md
+
+Untracked release evidence:
+ ?? releases/lookmefy-ios-1.0.1-build35/
+
+Because the baseline source tree was dirty, source authorship and exact feature
+attribution are lower-confidence than the binary identity/signature facts.

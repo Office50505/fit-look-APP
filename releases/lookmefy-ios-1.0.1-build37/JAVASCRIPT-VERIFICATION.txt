@@ -1,0 +1,7 @@
+PASS Expo Metro export for iOS.
+Bundled modules: 828.
+Exported assets: 130.
+Output: Hermes bytecode bundle.
+PASS Xcode's Release archive bundling phase with the complete current local checkout.
+The embedded main.jsbundle SHA-256 matches build 36:
+519b4b4b8cc51b525ad64f250b6ed1666843c192a1f81879da6e3963a0154fe5

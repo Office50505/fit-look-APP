@@ -1,0 +1,8 @@
+The legacy scripts/test_ios_hermes_repair.cjs helper expects a React Native
+version-named Hermes tarball and cannot locate Expo 57's pod-version-named
+artifact. It was therefore not treated as authoritative for this release.
+
+The current scripts/verify_ios_release.py verifier reads the installed Hermes
+podspec version, extracts the matching Release artifact, and compared it with
+both the archive and exported IPA. All three arm64 UUIDs match:
+BE274A23-47CC-3F5A-9E98-8474553DF5A8.

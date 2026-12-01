@@ -16,7 +16,7 @@
       "supportsTablet": true,
       "icon": "./assets/icon-ios.png",
       "bundleIdentifier": "com.kratikdhote.lookmefy",
-      "buildNumber": "35",
+      "buildNumber": "37",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
         "UIApplicationSceneManifest": {

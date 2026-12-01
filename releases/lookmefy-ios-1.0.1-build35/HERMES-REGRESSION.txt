@@ -1,0 +1,10 @@
+The first archive/export embedded the debug Hermes runtime UUID
+868B12BD-F52D-3771-A147-E72DEB9807AD after the native dependency upgrade.
+Strict verification rejected that artifact before delivery.
+
+The Hermes pod was switched to its Release artifact and the archive and IPA
+were rebuilt. Both final artifacts match the installed Release tarball UUID:
+BE274A23-47CC-3F5A-9E98-8474553DF5A8 (arm64).
+
+The rejected first archive/export was removed from the workspace and retained
+temporarily under /tmp/lookmefy-build35-rejected-20261121-1444 for recovery.

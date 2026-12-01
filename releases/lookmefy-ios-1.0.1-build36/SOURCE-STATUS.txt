@@ -1,0 +1,22 @@
+Source repository: fit-look-APP
+HEAD: bec098f476b1bba0ee76c37c854aefdf1e496fb0
+Built: 2026-11-23 IST
+
+Build 36 includes the complete current working tree plus committed source at
+HEAD. Since build 35's recorded HEAD (19b4b6f), source history contains commit
+bec098f, "Optimize mobile navigation and platform builds".
+
+The nested repository had pre-existing unresolved index entries for
+mobile/ios/FitLook/AppDelegate.swift and mobile/ios/Podfile.lock. The working
+files contained merge markers. The AppDelegate conflict was whitespace-only;
+its working-tree markers were removed. Podfile.lock was regenerated from the
+current Podfile, package manifest, and restored react-native-pager-view 8.0.2
+dependency. CocoaPods completed successfully with 95 installed pods.
+
+The build task changed mobile/app.json and the native Xcode project from build
+35 to build 36. It did not stage the user's index. Existing modifications to
+the release verifier/history and build-35 evidence remain present and are not
+claimed as authored by this task.
+
+Because the Git index remains unmerged, source authorship and exact change
+attribution are lower-confidence than the binary identity/signature facts.

@@ -1,0 +1,22 @@
+Source repository: fit-look-APP
+HEAD: bec098f476b1bba0ee76c37c854aefdf1e496fb0
+Built: 2026-11-30 IST
+
+Build 37 includes the complete current working tree plus committed source at
+HEAD. The source HEAD is unchanged from build 36. Direct binary comparison
+shows the embedded main.jsbundle is byte-identical to build 36; its SHA-256 is
+519b4b4b8cc51b525ad64f250b6ed1666843c192a1f81879da6e3963a0154fe5.
+The intended iOS metadata change advances build number 36 to 37 in app.json
+and both Xcode configurations. The embedded Expo app.config consequently
+differs, while the requested iOS marketing version remains 1.0.1.
+
+The nested repository still has pre-existing unresolved index entries for
+mobile/ios/FitLook/AppDelegate.swift and mobile/ios/Podfile.lock. Their working
+files contain no merge markers, Podfile.lock matches Pods/Manifest.lock, and
+the archive/export completed successfully. The index was deliberately not
+staged or otherwise modified.
+
+Existing release-history, verifier, build-35 and build-36 evidence changes are
+retained and are not claimed as authored by this build task. Binary identity,
+signature, hash and bundle-comparison facts have higher confidence than source
+authorship because the working tree was dirty before build preparation.

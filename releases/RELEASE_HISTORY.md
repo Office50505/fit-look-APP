@@ -3,6 +3,133 @@
 This file is the durable release baseline used for future APK/AAB builds and
 comparison reports.
 
+## iOS 1.0.1 (build 37; local distribution IPA)
+
+- Built and verified: 2026-11-30 IST. The requested iOS marketing version is
+  `1.0.1` and the requested build number is `37`; Android was not rebuilt.
+- IPA: `lookmefy-ios-1.0.1-build37/lookmefy-ios-1.0.1-37.ipa`.
+- Archive: `../mobile/release/lookmefy-ios-1.0.1-build37.xcarchive`; portable
+  archive: the same path with `.zip` appended.
+- IPA: 43,261,510 bytes; SHA-256
+  `75bcbb49cb0ac8e8d7b8befdd959c3ca54a31c2dcfcb15c0dccf5193d444a86a`.
+- Archive ZIP: 50,232,110 bytes; SHA-256
+  `7f60c5a9ce7cffd9f75e876ea41b12f64014edff45ac12b84275d66d914be6f5`.
+- Binary-verified identity: `com.kratikdhote.lookmefy`, version `1.0.1`, build
+  `37`, arm64, minimum iOS 16.4, SDK iphoneos26.5/Xcode 26.6.
+- Signing: archive is Apple Development signed and exported IPA is Apple
+  Distribution signed for team `LJ48CVC23W`, with `get-task-allow=false`.
+- PASS: Metro iOS export (828 modules, 130 assets), Xcode Release archive,
+  App Store distribution export, archive/IPA identity, deep/strict signatures,
+  IPA ZIP CRC, and Release Hermes UUID
+  `BE274A23-47CC-3F5A-9E98-8474553DF5A8`.
+- User-facing changes: no new behavior relative to build 36 is claimed. Build
+  37 includes the complete latest local checkout, and its embedded JavaScript
+  bundle is byte-identical to build 36.
+- Technical changes: iOS build metadata advances from 36 to 37 in Expo and
+  both Xcode configurations; the archive and IPA were freshly built and signed.
+- Explicit comparison with build 36: the IPA is 9 bytes smaller and the archive
+  ZIP is 614 bytes smaller. Bundle ID, marketing version, JavaScript bundle,
+  architecture, minimum OS, SDK, signing team, privacy strings, React Native
+  version and Release Hermes UUID are retained; build number, embedded Expo
+  app configuration and signatures differ as expected.
+- Source-state limit: the nested repository still has pre-existing unresolved
+  index entries for `AppDelegate.swift` and `Podfile.lock`. Their working files
+  contain no conflict markers, the Pod lock matches the installed pods, and
+  the archive/export succeeded, but the index was deliberately not staged.
+  Existing release-history, verifier and prior-build evidence changes are also
+  retained and are not claimed as authored by this build task.
+- Limits: no physical-device/simulator smoke run, purchase sandbox transaction,
+  App Store validation upload, App Store submission or TestFlight upload was
+  performed.
+- Evidence: identity/signature facts, export packaging data, source status,
+  hashes and verification notes are retained in
+  `lookmefy-ios-1.0.1-build37/`.
+
+## iOS 1.0.1 (build 36; local distribution IPA)
+
+- Built and verified: 2026-11-23 IST. The requested iOS marketing version is
+  `1.0.1` and the requested build number is `36`; Android was not rebuilt.
+- IPA: `lookmefy-ios-1.0.1-build36/lookmefy-ios-1.0.1-36.ipa`.
+- Archive: `../mobile/release/lookmefy-ios-1.0.1-build36.xcarchive`; portable
+  archive: the same path with `.zip` appended.
+- IPA: 43,261,519 bytes; SHA-256
+  `d55ca67beb12a7e4d8b7cec842248b83e3856783ec442ba518878daaa9035b97`.
+- Archive ZIP: 50,232,724 bytes; SHA-256
+  `f86b183861f0be954db76d4ff8043c8205a8a3475e44969a0316aad7e08bac93`.
+- Binary-verified identity: `com.kratikdhote.lookmefy`, version `1.0.1`, build
+  `36`, arm64, minimum iOS 16.4, SDK iphoneos26.5/Xcode 26.6.
+- Signing: archive is Apple Development signed and exported IPA is Apple
+  Distribution signed for team `LJ48CVC23W`, with `get-task-allow=false`.
+- PASS: Metro iOS export (828 modules, 130 assets), Xcode Release archive,
+  App Store distribution export, archive/IPA identity, deep/strict signatures,
+  IPA ZIP CRC, and Release Hermes UUID
+  `BE274A23-47CC-3F5A-9E98-8474553DF5A8`.
+- User-facing changes inferred from source history since build 35 include a
+  more responsive phone/tablet layout, native pager-based navigation,
+  persistent app chrome, improved safe-area handling, and platform-specific
+  header/bottom-navigation behavior. These are source-history inferences, not
+  physical-device verification.
+- Technical changes since build 35 include commit `bec098f` ("Optimize mobile
+  navigation and platform builds"), a local `fashionActions` module, restored
+  `react-native-pager-view` 8.0.2 native linkage, refreshed CocoaPods, and the
+  intended iOS build-number increment from 35 to 36.
+- Explicit comparison with build 35: the IPA is 284,923 bytes larger and the
+  archive ZIP is 648,257 bytes larger. Bundle ID, marketing version,
+  architecture, minimum OS, SDK, signing team, privacy strings, React Native
+  version and Release Hermes UUID are retained; build number and bundled app
+  source differ.
+- Source-state limit: the nested repository had pre-existing unresolved index
+  entries for `AppDelegate.swift` and `Podfile.lock`. Working-tree conflict
+  markers were resolved for the build and CocoaPods regenerated a valid lock
+  file, but the index was deliberately not staged. Existing release-history
+  and verifier changes are also retained and are not claimed as authored by
+  this build task.
+- Limits: no physical-device/simulator smoke run, purchase sandbox transaction,
+  App Store validation upload, App Store submission or TestFlight upload was
+  performed. The legacy Hermes regression helper is incompatible with the
+  Expo 57 artifact filename, so the artifact-aware archive/IPA verifier was
+  used instead.
+- Evidence: identity/signature facts, export packaging data, source status,
+  hashes and verification notes are retained in
+  `lookmefy-ios-1.0.1-build36/`.
+
+## iOS 1.0.1 (build 35; local distribution IPA)
+
+- Built and verified: 2026-11-21 IST. The explicitly requested iOS build
+  number is `35`; no build-34 iOS artifact was present, so this release compares
+  against the latest available iOS artifact, build 33. Android was not rebuilt.
+- IPA: `lookmefy-ios-1.0.1-build35/lookmefy-ios-1.0.1-35.ipa`.
+- Archive: `../mobile/release/lookmefy-ios-1.0.1-build35.xcarchive`; portable
+  archive: the same path with `.zip` appended.
+- IPA: 42,976,596 bytes; SHA-256
+  `2f6eb8798a867e1a9dcaaa05ae1228450b50add680dcb9f637cb9e8d858bd936`.
+- Archive ZIP: 49,584,467 bytes; SHA-256
+  `024fffb924068bfb7d9d782a6ce885553cd380d6be02a615270b0c5997827391`.
+- Binary-verified identity: `com.kratikdhote.lookmefy`, version `1.0.1`, build
+  `35`, arm64, minimum iOS 16.4, SDK iphoneos26.5/Xcode 26.6.
+- Signing: archive is Apple Development signed and exported IPA is Apple
+  Distribution signed for team `LJ48CVC23W`, with `get-task-allow=false`.
+- PASS: Metro iOS export, Xcode Release archive, App Store distribution export,
+  archive/IPA identity, deep/strict signatures, IPA ZIP CRC, and Release Hermes
+  UUID `BE274A23-47CC-3F5A-9E98-8474553DF5A8`.
+- Technical changes since build 33 include the Expo 57 / React Native 0.86.3
+  native stack, the `hermesvm` framework layout, minimum iOS 16.4, Expo's scene
+  delegate, and Swift 6-compatible Expo import. The build process also resolved
+  pre-existing conflict markers in App.js and iOS bootstrap files while keeping
+  transition-origin handling and the AI Studio backdrop.
+- Explicit comparison with build 33: the IPA is 1,252,700 bytes smaller and the
+  archive ZIP is 20,193,099 bytes smaller. The bundle ID, marketing version,
+  architecture, SDK, signing team and privacy strings are retained; the build
+  number, minimum OS, React Native/Hermes versions and Hermes UUID differ.
+- Source-history limit: the nested repository was dirty before release
+  preparation. Binary facts above are verified, but source-change attribution
+  is limited; existing changes are not claimed as authored by this build task.
+- Limits: no physical-device/simulator smoke run, App Store validation upload,
+  App Store submission or TestFlight upload was performed.
+- Evidence: identity/signature facts, export packaging data, source status,
+  hashes and Hermes regression notes are retained in
+  `lookmefy-ios-1.0.1-build35/`.
+
 ## iOS 1.0.1 (build 33; local distribution IPA)
 
 - Built and verified: 2026-10-29 IST. iOS increments build 32 to 33 while the
@@ -889,4 +1016,4 @@ source-history based rather than binary-to-binary verified.
 
 Unless explicitly overridden by the user, the next Android release after code 35
 is version `1.0.3`, Android versionCode `36`, with both APK and AAB artifacts and
-a new PDF comparison against this release. The latest iOS build is 33.
+a new PDF comparison against this release. The latest iOS build is 37.

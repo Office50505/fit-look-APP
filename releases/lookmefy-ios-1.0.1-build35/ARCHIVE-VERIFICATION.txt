@@ -1,0 +1,7 @@
+PASS iOS archive identity: com.kratikdhote.lookmefy / 1.0.1 / 35
+PASS deep/strict code-signature verification and designated requirement.
+PASS Release Hermes UUID: BE274A23-47CC-3F5A-9E98-8474553DF5A8 (arm64).
+Archive signing: Apple Development, team LJ48CVC23W.
+Architecture: arm64.
+Minimum iOS: 16.4.
+SDK/Xcode: iphoneos26.5 / Xcode 26.6.

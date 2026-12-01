@@ -1,0 +1,5 @@
+PASS iOS 1.0.1 (37): archive identity and deep/strict code signature.
+PASS arm64 Release Hermes UUID BE274A23-47CC-3F5A-9E98-8474553DF5A8.
+Archive: ../../mobile/release/lookmefy-ios-1.0.1-build37.xcarchive
+Portable archive bytes: 50,232,110.
+Portable archive SHA-256: 7f60c5a9ce7cffd9f75e876ea41b12f64014edff45ac12b84275d66d914be6f5

@@ -1,0 +1,4 @@
+PASS iOS 1.0.1 (37): IPA identity and Apple Distribution signature.
+PASS IPA ZIP integrity and Release Hermes UUID BE274A23-47CC-3F5A-9E98-8474553DF5A8.
+IPA bytes: 43,261,510.
+IPA SHA-256: 75bcbb49cb0ac8e8d7b8befdd959c3ca54a31c2dcfcb15c0dccf5193d444a86a

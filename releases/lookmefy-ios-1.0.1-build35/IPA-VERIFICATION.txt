@@ -1,0 +1,9 @@
+PASS IPA ZIP integrity, binary identity, deep/strict signature and Release Hermes configuration.
+Identity: com.kratikdhote.lookmefy / 1.0.1 / 35
+Signing: Apple Distribution, team LJ48CVC23W, get-task-allow=false.
+Architecture: arm64; minimum iOS 16.4.
+IPA bytes: 42976596
+IPA SHA-256: 2f6eb8798a867e1a9dcaaa05ae1228450b50add680dcb9f637cb9e8d858bd936
+Archive ZIP bytes: 49584467
+Archive ZIP SHA-256: 024fffb924068bfb7d9d782a6ce885553cd380d6be02a615270b0c5997827391
+LIMIT: no physical-device/simulator smoke test, App Store upload or TestFlight upload was performed.
